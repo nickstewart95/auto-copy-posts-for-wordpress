@@ -11,6 +11,10 @@
  * @package AutoCopy
  */
 
+if (!defined('ABSPATH')) {
+	exit();
+}
+
 if (file_exists(__DIR__ . '/src/vendor/autoload.php')) {
 	require_once __DIR__ . '/src/vendor/autoload.php';
 }

@@ -2,6 +2,10 @@
 
 namespace Nickstewart\AutoCopy;
 
+if (!defined('ABSPATH')) {
+	exit();
+}
+
 use Nickstewart\AutoCopy\Events;
 
 use Carbon\Carbon;

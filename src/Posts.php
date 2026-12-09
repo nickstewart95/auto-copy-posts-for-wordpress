@@ -2,6 +2,10 @@
 
 namespace Nickstewart\AutoCopy;
 
+if (!defined('ABSPATH')) {
+	exit();
+}
+
 use Nickstewart\AutoCopy\AutoCopy;
 
 use GuzzleHttp\Client;
