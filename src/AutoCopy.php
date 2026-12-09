@@ -109,7 +109,7 @@ class AutoCopy {
 
 		add_action('admin_menu', [$this, 'addMetaboxToPosts']);
 		add_action('admin_menu', [$this, 'addSettingsPage']);
-		add_action('wp_loaded', [$this, 'checkForManualSync']);
+		add_action('admin_init', [$this, 'checkForManualSync']);
 
 		add_action(
 			'admin_enqueue_scripts',
@@ -757,7 +757,11 @@ WHERE meta.`meta_key` = %s
 		global $wp;
 		$current_url =
 			'/wp-admin/post.php' . add_query_arg($_GET, $wp->request);
-		$sync_url = $current_url . '&auto_copy_posts_syncing=true';
+		$sync_url = add_query_arg(
+			'_wpnonce',
+			wp_create_nonce(self::syncNonceAction($post_id)),
+			$current_url . '&auto_copy_posts_syncing=true',
+		);
 
 		echo $blade->render('admin.partials.metabox', [
 			'url' => $url,
@@ -770,18 +774,39 @@ WHERE meta.`meta_key` = %s
 	}
 
 	/**
+	 * Nonce action for syncing a single post
+	 */
+	public static function syncNonceAction(int $post_id): string {
+		return 'auto_copy_posts_sync_' . $post_id;
+	}
+
+	/**
 	 * Run a manual sync
 	 */
 	public function checkForManualSync(): void {
-		$is_syncing = !empty($_GET['auto_copy_posts_syncing'])
-			? $_GET['auto_copy_posts_syncing']
-			: false;
-
-		if (!$is_syncing) {
+		// Admin only, never on the front end
+		if (!is_admin() || empty($_GET['auto_copy_posts_syncing'])) {
 			return;
 		}
 
-		$post_id = $_GET['post'];
+		$post_id = isset($_GET['post']) ? absint($_GET['post']) : 0;
+
+		if (!$post_id || !current_user_can('edit_post', $post_id)) {
+			return;
+		}
+
+		$nonce = isset($_GET['_wpnonce'])
+			? sanitize_text_field(wp_unslash($_GET['_wpnonce']))
+			: '';
+
+		if (!wp_verify_nonce($nonce, self::syncNonceAction($post_id))) {
+			return;
+		}
+
+		// Only posts that were copied by this plugin can be synced
+		if (!get_post_meta($post_id, 'auto_copy_posts_original_id', true)) {
+			return;
+		}
 
 		// Check to make sure its not already scheduled
 		$scheduled_job = as_get_scheduled_actions(
@@ -789,7 +814,7 @@ WHERE meta.`meta_key` = %s
 				'hook' => 'auto_copy_posts_sync_single_post',
 				'status' => 'pending',
 				'args' => [
-					'post_id' => (string) $post_id,
+					'post_id' => $post_id,
 				],
 			],
 			'ARRAY_A',
