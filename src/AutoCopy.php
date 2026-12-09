@@ -1137,53 +1137,80 @@ WHERE meta.`meta_key` = %s
 	}
 
 	/**
+	 * Find the name of the first option that starts with a prefix and holds a value
+	 * Everything goes through prepare(), values can come from the remote site
+	 */
+	private static function findOptionNameByValue(
+		string $prefix,
+		string $value
+	): string|bool {
+		global $wpdb;
+
+		$name = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT option_name FROM {$wpdb->prefix}options WHERE option_name LIKE %s AND option_value = %s ORDER BY option_id LIMIT 1",
+				$wpdb->esc_like($prefix) . '%',
+				$value,
+			),
+		);
+
+		return !empty($name) ? $name : false;
+	}
+
+	/**
+	 * Read the option that shares a numeric suffix with the matched option
+	 */
+	private static function relatedOptionValue(
+		string $matched_name,
+		string $related_prefix
+	): string|bool {
+		$id = substr($matched_name, -1);
+
+		$value = get_option($related_prefix . $id, false);
+
+		return $value === false ? false : (string) $value;
+	}
+
+	/**
 	 * Returns the a local single post type from a external plural post type
 	 */
 	public static function pluralToLocalSinglePostType(string $plural): string {
-		global $wpdb;
-		$plural_query = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name LIKE 'auto_copy_posts_custom_post_type_plural_name_%' AND option_value ='{$plural}' LIMIT 1",
+		$name = self::findOptionNameByValue(
+			'auto_copy_posts_custom_post_type_plural_name_',
+			$plural,
 		);
 
-		if (empty($plural_query)) {
+		if (!$name) {
 			return self::DEFAULT_POST_TYPE_SINGLE;
 		}
 
-		$id = substr(reset($plural_query)->option_name, -1);
-		$local_post_type = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name = 'auto_copy_posts_custom_post_type_local_single_name_{$id}' LIMIT 1",
+		$local = self::relatedOptionValue(
+			$name,
+			'auto_copy_posts_custom_post_type_local_single_name_',
 		);
 
-		if (empty($local_post_type)) {
-			return self::DEFAULT_POST_TYPE_SINGLE;
-		}
-
-		return reset($local_post_type)->option_value;
+		return $local === false ? self::DEFAULT_POST_TYPE_SINGLE : $local;
 	}
 
 	/**
 	 * Returns the a local plural post type from a external plural post type
 	 */
 	public static function pluralToLocalPLuralPostType(string $plural): string {
-		global $wpdb;
-		$plural_query = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name LIKE 'auto_copy_posts_custom_post_type_plural_name_%' AND option_value ='{$plural}' LIMIT 1",
+		$name = self::findOptionNameByValue(
+			'auto_copy_posts_custom_post_type_plural_name_',
+			$plural,
 		);
 
-		if (empty($plural_query)) {
+		if (!$name) {
 			return self::DEFAULT_POST_TYPE_SINGLE;
 		}
 
-		$id = substr(reset($plural_query)->option_name, -1);
-		$local_post_type = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name = 'auto_copy_posts_custom_post_type_local_plural_name_{$id}' LIMIT 1",
+		$local = self::relatedOptionValue(
+			$name,
+			'auto_copy_posts_custom_post_type_local_plural_name_',
 		);
 
-		if (empty($local_post_type)) {
-			return self::DEFAULT_POST_TYPE_SINGLE;
-		}
-
-		return reset($local_post_type)->option_value;
+		return $local === false ? self::DEFAULT_POST_TYPE_SINGLE : $local;
 	}
 
 	/**
@@ -1196,25 +1223,19 @@ WHERE meta.`meta_key` = %s
 			return false;
 		}
 
-		global $wpdb;
-		$plural_query = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name LIKE 'auto_copy_posts_custom_post_type_single_name_1%' AND option_value ='{$external_post_type_single}' LIMIT 1",
+		$name = self::findOptionNameByValue(
+			'auto_copy_posts_custom_post_type_single_name_1',
+			$external_post_type_single,
 		);
 
-		if (empty($plural_query)) {
+		if (!$name) {
 			return false;
 		}
 
-		$id = substr(reset($plural_query)->option_name, -1);
-		$local_post_type = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name = 'auto_copy_posts_custom_post_type_content_field_{$id}' LIMIT 1",
+		return self::relatedOptionValue(
+			$name,
+			'auto_copy_posts_custom_post_type_content_field_',
 		);
-
-		if (empty($local_post_type)) {
-			return false;
-		}
-
-		return reset($local_post_type)->option_value;
 	}
 
 	/**
@@ -1223,25 +1244,19 @@ WHERE meta.`meta_key` = %s
 	public static function findFeaturedImageFieldByPostType(
 		string $external_post_type_single
 	): string|bool {
-		global $wpdb;
-		$plural_query = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name LIKE 'auto_copy_posts_custom_post_type_single_name_%' AND option_value ='{$external_post_type_single}' LIMIT 1",
+		$name = self::findOptionNameByValue(
+			'auto_copy_posts_custom_post_type_single_name_',
+			$external_post_type_single,
 		);
 
-		if (empty($plural_query)) {
+		if (!$name) {
 			return false;
 		}
 
-		$id = substr(reset($plural_query)->option_name, -1);
-		$local_post_type = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name = 'auto_copy_posts_custom_post_type_featured_image_field_{$id}' LIMIT 1",
+		return self::relatedOptionValue(
+			$name,
+			'auto_copy_posts_custom_post_type_featured_image_field_',
 		);
-
-		if (empty($local_post_type)) {
-			return false;
-		}
-
-		return reset($local_post_type)->option_value;
 	}
 
 	/**
@@ -1250,25 +1265,19 @@ WHERE meta.`meta_key` = %s
 	public static function findCategoryFieldByPostType(
 		string $external_post_type_single
 	): string|bool {
-		global $wpdb;
-		$plural_query = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name LIKE 'auto_copy_posts_custom_post_type_single_name_%' AND option_value ='{$external_post_type_single}' LIMIT 1",
+		$name = self::findOptionNameByValue(
+			'auto_copy_posts_custom_post_type_single_name_',
+			$external_post_type_single,
 		);
 
-		if (empty($plural_query)) {
+		if (!$name) {
 			return false;
 		}
 
-		$id = substr(reset($plural_query)->option_name, -1);
-		$local_post_type = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name = 'auto_copy_posts_custom_post_type_category_{$id}' LIMIT 1",
+		return self::relatedOptionValue(
+			$name,
+			'auto_copy_posts_custom_post_type_category_',
 		);
-
-		if (empty($local_post_type)) {
-			return false;
-		}
-
-		return reset($local_post_type)->option_value;
 	}
 
 	/**
