@@ -367,7 +367,9 @@ class Events {
 			: self::trimExcerpt((string) $content);
 
 		// Check to see if post has been created
-		$existing_posts = self::findExistingPosts();
+		// Only look up this post's ids, not every copied post
+		$legacy_id = AutoCopy::legacyPostId((int) $post['id']);
+		$existing_posts = self::findExistingPosts([$mutated_id, $legacy_id]);
 		$local_post = !empty($existing_posts[$mutated_id])
 			? $existing_posts[$mutated_id]
 			: false;
@@ -375,7 +377,6 @@ class Events {
 		// Posts copied by older versions have the old style id, adopt them
 		// (the new id is saved with the update) if they came from this site
 		if (!$local_post) {
-			$legacy_id = AutoCopy::legacyPostId((int) $post['id']);
 			$legacy_post = !empty($existing_posts[$legacy_id])
 				? (int) $existing_posts[$legacy_id]
 				: 0;
@@ -876,17 +877,30 @@ class Events {
 	/**
 	 * Find existing copied posts
 	 */
-	public static function findExistingPosts(): array {
+	public static function findExistingPosts(array $original_ids = []): array {
 		global $wpdb;
+
+		// Passing ids limits the query to them, with none it returns every copied post
+		$original_ids = array_values(array_filter($original_ids));
+		$id_filter = '';
+		$args = ['auto_copy_posts_original_id'];
+
+		if (!empty($original_ids)) {
+			$id_filter =
+				'AND meta_value IN (' .
+				implode(', ', array_fill(0, count($original_ids), '%s')) .
+				')';
+			$args = array_merge($args, $original_ids);
+		}
 
 		$results = $wpdb->get_results(
 			$wpdb->prepare(
 				"
 SELECT post_id, meta_value
 FROM {$wpdb->prefix}postmeta
-WHERE meta_key = %s
+WHERE meta_key = %s {$id_filter}
 ",
-				'auto_copy_posts_original_id',
+				...$args,
 			),
 		);
 
