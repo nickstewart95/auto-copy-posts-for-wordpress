@@ -189,6 +189,15 @@ class Posts {
 
 		$attachment = json_decode($response->getBody(), true);
 
-		return $attachment['guid']['rendered'];
+		// source_url is the file's URL, guid is only an identifier and can point
+		// at an old domain or http
+		$url = $attachment['source_url'] ?? ($attachment['guid']['rendered'] ?? '');
+
+		if (empty($url) || !is_string($url)) {
+			AutoCopy::logError('No source url found for attachment ' . $id);
+			return false;
+		}
+
+		return $url;
 	}
 }
