@@ -642,7 +642,9 @@ WHERE meta.`meta_key` = %s
 		$error_log = plugin_dir_path(__FILE__) . 'error.log';
 
 		if (file_exists($error_log)) {
-			$errors = nl2br(file_get_contents($error_log));
+			// Log lines contain remote data (titles, exception text), so escape
+			// before adding the <br /> tags the template prints unescaped
+			$errors = nl2br(esc_html((string) file_get_contents($error_log)));
 		}
 
 		if (isset($_GET['notice'])) {
