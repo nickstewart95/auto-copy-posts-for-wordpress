@@ -483,8 +483,12 @@ class Events {
 			return;
 		}
 
-		$site_url = parse_url($site_url)['host'];
-		$site_url = str_replace('www.', '', $site_url);
+		$site_url = self::normalizeHost((string) parse_url($site_url, PHP_URL_HOST));
+
+		if (empty($site_url)) {
+			AutoCopy::logError('Could not read the host from the site url');
+			return;
+		}
 
 		if ($download_images) {
 			// Find images
@@ -504,12 +508,8 @@ class Events {
 				foreach ($images as $image) {
 					$source = $image->getAttribute('src');
 
-					// If the source contains the site url OR if its a relative url
-					if (
-						!empty($source) &&
-						(!empty(stristr($source, $site_url)) ||
-							empty(parse_url($source)['host']))
-					) {
+					// Only images hosted on the source site (or relative urls)
+					if (self::isSourceImage($source, $site_url)) {
 						// Create a random key
 						$key = Str::random(16);
 						if (!empty($old_images[$key])) {
@@ -556,6 +556,37 @@ class Events {
 				AutoCopy::logError($e->getMessage());
 			}
 		}
+	}
+
+	/**
+	 * Lowercase a host and drop a leading www.
+	 */
+	public static function normalizeHost(string $host): string {
+		return (string) preg_replace('/^www\\./', '', strtolower(trim($host)));
+	}
+
+	/**
+	 * Is the image on the source site? Relative urls count, and so does the
+	 * site's own host or one of its subdomains. A host that merely contains
+	 * the site name somewhere in the url does not.
+	 */
+	public static function isSourceImage(string $source, string $site_host): bool {
+		if (empty($source) || empty($site_host)) {
+			return false;
+		}
+
+		$scheme = parse_url($source, PHP_URL_SCHEME);
+		$host = parse_url($source, PHP_URL_HOST);
+
+		// Relative url
+		if (empty($host)) {
+			return empty($scheme);
+		}
+
+		$host = self::normalizeHost($host);
+
+		return $host === $site_host ||
+			str_ends_with($host, '.' . $site_host);
 	}
 
 	/**
