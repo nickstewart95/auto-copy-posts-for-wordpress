@@ -11,6 +11,23 @@ use Nickstewart\AutoCopy\AutoCopy;
 use GuzzleHttp\Client;
 
 class Posts {
+	const CONNECT_TIMEOUT_SECONDS = 10;
+	const REQUEST_TIMEOUT_SECONDS = 30;
+
+	/**
+	 * HTTP client for the source site. Guzzle waits forever by default, which
+	 * would hold a queue runner on a slow or unresponsive source
+	 */
+	public static function client(string $base_url): Client {
+		$options = apply_filters('auto_copy_posts_http_options', [
+			'base_uri' => $base_url,
+			'connect_timeout' => self::CONNECT_TIMEOUT_SECONDS,
+			'timeout' => self::REQUEST_TIMEOUT_SECONDS,
+		]);
+
+		return new Client($options);
+	}
+
 	/**
 	 * Helper function that returns a set of posts
 	 */
@@ -32,9 +49,7 @@ class Posts {
 			AutoCopy::pluginSetting('auto_copy_posts_post_per_page'),
 		);
 
-		$client = new Client([
-			'base_uri' => $base_url,
-		]);
+		$client = self::client($base_url);
 
 		try {
 			$response = $client->request('GET', $post_type, [
@@ -118,9 +133,7 @@ class Posts {
 			$post_type,
 		);
 
-		$client = new Client([
-			'base_uri' => $base_url,
-		]);
+		$client = self::client($base_url);
 
 		try {
 			$response = $client->request('GET', $post_type, [
@@ -160,9 +173,7 @@ class Posts {
 			return false;
 		}
 
-		$client = new Client([
-			'base_uri' => $base_url,
-		]);
+		$client = self::client($base_url);
 
 		try {
 			$response = $client->request('GET', 'media/' . $id, [
