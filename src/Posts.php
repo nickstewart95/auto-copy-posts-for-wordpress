@@ -33,7 +33,7 @@ class Posts {
 	 */
 	public static function requestPosts(
 		int $page,
-		string $post_type = null
+		?string $post_type = null
 	): bool|array {
 		$base_url = AutoCopy::getSiteUrl();
 

@@ -61,6 +61,11 @@
 			@endforeach
 		</tbody>
 	</table>
+	@if (!empty($pagination))
+		<div class="tablenav bottom">
+			<div class="tablenav-pages"><span class="displaying-num">{{ $total_posts }} items</span> {!! $pagination !!}</div>
+		</div>
+	@endif
 	<h3>Errors</h3>
 	@if (!empty($errors))
 		<blockquote>

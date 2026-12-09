@@ -703,7 +703,7 @@ class Events {
 	public static function createOrFindTerm(
 		string $term,
 		string $name,
-		string $slug = null
+		?string $slug = null
 	): int {
 		$existing_term = term_exists($name, $term);
 

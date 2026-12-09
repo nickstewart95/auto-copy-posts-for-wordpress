@@ -88,7 +88,8 @@ class AutoCopy {
 		);
 
 		self::deleteScheduledActions();
-		self::deleteLogDirectory();
+		self::deleteUploadsDirectory('auto-copy-posts-logs');
+		self::deleteUploadsDirectory('auto-copy-posts-cache');
 	}
 
 	/**
@@ -137,16 +138,16 @@ class AutoCopy {
 	}
 
 	/**
-	 * Remove the error log and the folder it lives in
+	 * Remove a folder the plugin created in the uploads folder, and its files
 	 */
-	private static function deleteLogDirectory(): void {
+	private static function deleteUploadsDirectory(string $name): void {
 		$uploads = wp_upload_dir(null, false);
 
 		if (empty($uploads['basedir'])) {
 			return;
 		}
 
-		$dir = trailingslashit($uploads['basedir']) . 'auto-copy-posts-logs';
+		$dir = trailingslashit($uploads['basedir']) . $name;
 
 		if (!is_dir($dir)) {
 			return;
@@ -725,17 +726,69 @@ class AutoCopy {
 	 */
 	public static function initBladeViews() {
 		$views = __DIR__ . '/resources/pages';
-		$cache = __DIR__ . '/cache';
 
-		return new Blade($views, $cache);
+		return new Blade($views, self::bladeCacheDir());
+	}
+
+	/**
+	 * Where Blade writes compiled templates. The plugin folder is not always
+	 * writable (read only deploys), so fall back to the uploads folder
+	 */
+	public static function bladeCacheDir(): string {
+		$plugin_cache = __DIR__ . '/cache';
+
+		if (
+			(is_dir($plugin_cache) || wp_mkdir_p($plugin_cache)) &&
+			wp_is_writable($plugin_cache)
+		) {
+			return $plugin_cache;
+		}
+
+		$uploads = wp_upload_dir(null, false);
+
+		if (empty($uploads['error']) && !empty($uploads['basedir'])) {
+			$dir = trailingslashit($uploads['basedir']) . 'auto-copy-posts-cache';
+
+			if (self::protectedDirectory($dir)) {
+				return $dir;
+			}
+		}
+
+		return get_temp_dir();
+	}
+
+	/**
+	 * Create a folder that cannot be browsed or requested directly
+	 */
+	public static function protectedDirectory(string $dir): bool {
+		if (is_dir($dir)) {
+			return true;
+		}
+
+		if (!wp_mkdir_p($dir)) {
+			return false;
+		}
+
+		// Apache 2.4 and 2.2 deny rules, plus an index file for other servers
+		file_put_contents(
+			$dir . '/.htaccess',
+			"<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder allow,deny\nDeny from all\n</IfModule>\n",
+		);
+		file_put_contents($dir . '/index.php', "<?php\n// Silence is golden.\n");
+
+		return true;
 	}
 
 	/**
 	 * Enqueue plugin scripts and styles
 	 */
 	public static function pluginScriptsStyles(): void {
-		$screen = get_current_screen();
-		if ($screen->base != 'settings_page_auto-copy-posts-wordpress') {
+		// The screen is not always set, for example in some ajax requests
+		$screen = function_exists('get_current_screen')
+			? get_current_screen()
+			: null;
+
+		if (!$screen || $screen->base != 'settings_page_auto-copy-posts-wordpress') {
 			return;
 		}
 
@@ -822,6 +875,17 @@ class AutoCopy {
 		$blade = $GLOBALS['blade-autocopy'];
 		$notice = null;
 
+		// The table can be long, so show it a page at a time
+		$per_page = 50;
+		$paged = isset($_GET['paged']) ? max(1, absint($_GET['paged'])) : 1;
+
+		$total = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT COUNT(*) FROM {$wpdb->prefix}postmeta WHERE meta_key = %s",
+				'auto_copy_posts_original_id',
+			),
+		);
+
 		$posts = $wpdb->get_results(
 			$wpdb->prepare(
 				"
@@ -829,10 +893,25 @@ SELECT meta.`post_id`, meta.`meta_value`, posts.`post_title`, posts.`post_date`
 FROM {$wpdb->prefix}postmeta as `meta`
 LEFT JOIN {$wpdb->prefix}posts as `posts` ON meta.`post_id` = posts.`id`
 WHERE meta.`meta_key` = %s
+ORDER BY posts.`post_date` DESC
+LIMIT %d OFFSET %d
 ",
 				'auto_copy_posts_original_id',
+				$per_page,
+				($paged - 1) * $per_page,
 			),
 		);
+
+		$pagination = paginate_links([
+			'base' => add_query_arg(
+				'paged',
+				'%#%',
+				admin_url('options-general.php?page=auto-copy-posts-wordpress'),
+			),
+			'format' => '',
+			'current' => $paged,
+			'total' => max(1, (int) ceil($total / $per_page)),
+		]);
 
 		$errors = '';
 
@@ -855,6 +934,8 @@ WHERE meta.`meta_key` = %s
 
 		echo $blade->render('admin.settings', [
 			'posts' => $posts,
+			'total_posts' => $total,
+			'pagination' => $pagination,
 			'errors' => $errors,
 			'plugin_version' => AUTO_COPY_POSTS_VERSION,
 			'notice' => $notice,
@@ -1287,16 +1368,8 @@ WHERE meta.`meta_key` = %s
 
 		$dir = trailingslashit($uploads['basedir']) . 'auto-copy-posts-logs';
 
-		if (!is_dir($dir)) {
-			if (!wp_mkdir_p($dir)) {
-				return '';
-			}
-
-			file_put_contents(
-				$dir . '/.htaccess',
-				"<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder allow,deny\nDeny from all\n</IfModule>\n",
-			);
-			file_put_contents($dir . '/index.php', "<?php\n// Silence is golden.\n");
+		if (!self::protectedDirectory($dir)) {
+			return '';
 		}
 
 		$name = 'error-' . substr(wp_hash('auto_copy_posts_log'), 0, 16) . '.log';
@@ -1308,7 +1381,7 @@ WHERE meta.`meta_key` = %s
 	 * Grab setting value
 	 * Not a fan of this, but wanted to keep defaults if you didn't touch the settings
 	 */
-	public static function pluginSetting($setting): string {
+	public static function pluginSetting($setting): string|bool {
 		if ($setting == 'auto_copy_posts_sync_schedule') {
 			return get_option(
 				'auto_copy_posts_sync_schedule',
