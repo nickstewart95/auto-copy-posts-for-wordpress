@@ -55,21 +55,110 @@ class AutoCopy {
 
 	/**
 	 * Deletes plugin data on uninstall
-	 * Doesn't delete auto_copy_posts_registered_taxonomies
+	 * Doesn't delete auto_copy_posts_registered_taxonomies, the synced posts and
+	 * their terms stay, and removing it would unregister the taxonomies they use
 	 */
 	public function delete(): void {
-		// Delete options
-		$fields = self::pluginSettingFields();
+		global $wpdb;
 
-		foreach ($fields as $field) {
+		// Settings
+		foreach (self::pluginSettingFields() as $field) {
 			delete_option($field['name']);
 		}
 
-		// Remove jobs
-		as_unschedule_all_actions('auto_copy_posts_sync');
-		as_unschedule_all_actions('auto_copy_posts_fetch_posts');
-		as_unschedule_all_actions('auto_copy_posts_create_post');
-		as_unschedule_all_actions('auto_copy_posts_sync_single_post');
+		// Post type settings, there is one set per post type group
+		$option_names = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT option_name FROM {$wpdb->prefix}options WHERE option_name LIKE %s",
+				$wpdb->esc_like('auto_copy_posts_custom_post_type_') . '%',
+			),
+		);
+
+		foreach ($option_names as $option_name) {
+			delete_option($option_name);
+		}
+
+		// Post data waiting in transients (the timeout rows go with them)
+		$wpdb->query(
+			$wpdb->prepare(
+				"DELETE FROM {$wpdb->prefix}options WHERE option_name LIKE %s OR option_name LIKE %s",
+				$wpdb->esc_like('_transient_auto_copy_posts_temp_') . '%',
+				$wpdb->esc_like('_transient_timeout_auto_copy_posts_temp_') . '%',
+			),
+		);
+
+		self::deleteScheduledActions();
+		self::deleteLogDirectory();
+	}
+
+	/**
+	 * Remove the plugin's jobs from Action Scheduler
+	 * The main plugin file (and so Action Scheduler) is not loaded during an
+	 * uninstall, so the as_* functions are not available and this uses its tables
+	 */
+	private static function deleteScheduledActions(): void {
+		global $wpdb;
+
+		$actions = $wpdb->prefix . 'actionscheduler_actions';
+		$logs = $wpdb->prefix . 'actionscheduler_logs';
+
+		$table_exists = $wpdb->get_var(
+			$wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($actions)),
+		);
+
+		if (!$table_exists) {
+			return;
+		}
+
+		$hooks = [
+			'auto_copy_posts_sync',
+			'auto_copy_posts_fetch_posts',
+			'auto_copy_posts_create_post',
+			'auto_copy_posts_sync_single_post',
+			'auto_copy_posts_delete_synced_posts',
+			'auto_copy_posts_delete_post',
+		];
+		$placeholders = implode(', ', array_fill(0, count($hooks), '%s'));
+
+		// Logs first, they point at the actions
+		$wpdb->query(
+			$wpdb->prepare(
+				"DELETE logs FROM {$logs} AS logs INNER JOIN {$actions} AS actions ON logs.action_id = actions.action_id WHERE actions.hook IN ({$placeholders})",
+				...$hooks,
+			),
+		);
+
+		$wpdb->query(
+			$wpdb->prepare(
+				"DELETE FROM {$actions} WHERE hook IN ({$placeholders})",
+				...$hooks,
+			),
+		);
+	}
+
+	/**
+	 * Remove the error log and the folder it lives in
+	 */
+	private static function deleteLogDirectory(): void {
+		$uploads = wp_upload_dir(null, false);
+
+		if (empty($uploads['basedir'])) {
+			return;
+		}
+
+		$dir = trailingslashit($uploads['basedir']) . 'auto-copy-posts-logs';
+
+		if (!is_dir($dir)) {
+			return;
+		}
+
+		foreach (glob($dir . '/{,.}*', GLOB_BRACE) ?: [] as $file) {
+			if (is_file($file)) {
+				wp_delete_file($file);
+			}
+		}
+
+		@rmdir($dir);
 	}
 
 	/**
