@@ -116,41 +116,66 @@ class Events {
 	 * Schedule the main sync to run on a cron like schedule
 	 */
 	public static function scheduleSync(): void {
-		$scheduled_job = as_get_scheduled_actions(
-			[
-				'hook' => 'auto_copy_posts_sync_schedule',
-				'group' => 'auto_copy_posts_daily_sync',
-			],
-			'ARRAY_A',
-		);
+		// The recurring job is stored under the same hook it runs
+		$scheduled_jobs = as_get_scheduled_actions([
+			'hook' => 'auto_copy_posts_sync',
+			'group' => 'auto_copy_posts_daily_sync',
+			'status' => \ActionScheduler_Store::STATUS_PENDING,
+			'per_page' => -1,
+		]);
 
 		$schedule = apply_filters(
 			'auto_copy_posts_sync_schedule',
 			AutoCopy::pluginSetting('auto_copy_posts_sync_schedule'),
 		);
+		$schedule = preg_replace('/\s+/', ' ', trim((string) $schedule));
 
-		// Check if the schedule has changed, if so update it
-		if (!empty($scheduled_job)) {
-			if ($scheduled_job['schedule'] != $schedule) {
-				as_unschedule_all_actions(
-					'auto_copy_posts_sync_schedule',
-					[],
-					'auto_copy_posts_daily_sync',
-				);
-			} else {
-				return;
-			}
+		// Exactly one pending job with the current schedule means nothing to do
+		if (
+			count($scheduled_jobs) === 1 &&
+			self::jobRecurrence(reset($scheduled_jobs)) === $schedule
+		) {
+			return;
 		}
 
-		// Schedule the sync
-		as_schedule_cron_action(
-			time(),
-			$schedule,
-			'auto_copy_posts_sync',
-			[],
-			'auto_copy_posts_daily_sync',
-			true,
-			10,
+		// The schedule changed (or there are stray duplicates), start clean
+		if (!empty($scheduled_jobs)) {
+			as_unschedule_all_actions(
+				'auto_copy_posts_sync',
+				[],
+				'auto_copy_posts_daily_sync',
+			);
+		}
+
+		try {
+			as_schedule_cron_action(
+				time(),
+				$schedule,
+				'auto_copy_posts_sync',
+				[],
+				'auto_copy_posts_daily_sync',
+				true,
+				10,
+			);
+		} catch (\Throwable $e) {
+			AutoCopy::logError('Could not schedule the sync: ' . $e->getMessage());
+		}
+	}
+
+	/**
+	 * The cron expression a scheduled job runs on, empty if it is not a cron job
+	 */
+	private static function jobRecurrence(\ActionScheduler_Action $action): string {
+		$job_schedule = $action->get_schedule();
+
+		if (!method_exists($job_schedule, 'get_recurrence')) {
+			return '';
+		}
+
+		return preg_replace(
+			'/\s+/',
+			' ',
+			trim((string) $job_schedule->get_recurrence()),
 		);
 	}
 

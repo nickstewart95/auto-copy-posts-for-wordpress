@@ -82,12 +82,20 @@ class Posts {
 	/**
 	 * Helper function that returns a single post
 	 */
-	public static function requestPost(int $post_id) {
+	public static function requestPost(
+		int $post_id,
+		?string $post_type = null
+	): ?array {
 		$original_post_id = get_post_meta(
 			$post_id,
 			'auto_copy_posts_original_id',
 			true,
 		);
+
+		if (empty($original_post_id)) {
+			AutoCopy::logError('No original post id found for post ' . $post_id);
+			return null;
+		}
 
 		$original_post_id_stripped = AutoCopy::stripPostId($original_post_id);
 
@@ -95,12 +103,19 @@ class Posts {
 
 		if (empty($base_url)) {
 			AutoCopy::logError('No site url set when requesting post');
-			return;
+			return null;
+		}
+
+		// The remote plural post type, worked out from the local post's type
+		if (empty($post_type)) {
+			$post_type = AutoCopy::localSingleToPluralPostType(
+				(string) get_post_type($post_id),
+			);
 		}
 
 		$post_type = apply_filters(
 			'auto_copy_posts_post_type_plural',
-			AutoCopy::pluginSetting('auto_copy_posts_post_type_plural'),
+			$post_type,
 		);
 
 		$client = new Client([
@@ -119,13 +134,17 @@ class Posts {
 				$error_message =
 					'Error fetching single post: ' . $response->getStatusCode();
 				AutoCopy::logError($error_message);
+
+				return null;
 			}
 		} catch (\Exception $e) {
 			AutoCopy::logError($e->getMessage());
-			return;
+			return null;
 		}
 
-		return json_decode($response->getBody(), true);
+		$posts = json_decode($response->getBody(), true);
+
+		return is_array($posts) ? $posts : null;
 	}
 
 	/**
