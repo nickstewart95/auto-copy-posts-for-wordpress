@@ -414,8 +414,21 @@ class AutoCopy {
 			return;
 		}
 
+		// Same capability options.php requires, checked before anything is saved
+		if (!current_user_can('manage_options')) {
+			return;
+		}
+
+		$nonce = isset($_POST['_wpnonce'])
+			? sanitize_text_field(wp_unslash($_POST['_wpnonce']))
+			: '';
+
+		if (!wp_verify_nonce($nonce, 'auto_copy_posts_wordpress-options')) {
+			return;
+		}
+
 		// Remove fields that are already registered
-		$data = $_POST;
+		$data = wp_unslash($_POST);
 		$default_fields = self::pluginSettingFields();
 		$default_post_type_fields = self::plugin_setting_post_type_fields();
 
@@ -430,12 +443,14 @@ class AutoCopy {
 		// One last check to prevent data from sneaking in
 		$fields_to_update = [];
 		foreach ($data as $key => $value) {
-			$test = preg_match('/auto_copy_posts_custom_post_type_/', $key);
+			// Option names must start with the prefix and end in a group number
+			$test = preg_match(
+				'/^auto_copy_posts_custom_post_type_[a-z_]+_[0-9]+$/',
+				(string) $key,
+			);
 
-			if ($test) {
-				$clean_value = sanitize_text_field($value);
-
-				$fields_to_update[$key] = $clean_value;
+			if ($test && is_string($value)) {
+				$fields_to_update[$key] = sanitize_text_field($value);
 			}
 		}
 
@@ -1299,7 +1314,7 @@ WHERE meta.`meta_key` = %s
 		}
 
 		if (
-			!isset($_POST['option_page']) &&
+			!isset($_POST['option_page']) ||
 			$_POST['option_page'] !== 'auto_copy_posts_wordpress'
 		) {
 			return false;
