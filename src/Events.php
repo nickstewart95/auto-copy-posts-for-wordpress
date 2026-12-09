@@ -9,6 +9,52 @@ use Carbon\Carbon;
 use Illuminate\Support\Str;
 
 class Events {
+	const ALLOWED_POST_STATUSES = ['publish', 'draft', 'pending', 'private', 'future'];
+
+	/**
+	 * Plain text title: strip tags, decode entities, strip again so
+	 * encoded markup (&lt;script&gt;) cannot come back as real markup
+	 */
+	public static function sanitizeTitle(string $title): string {
+		$title = html_entity_decode(wp_strip_all_tags($title));
+
+		return trim(wp_strip_all_tags($title));
+	}
+
+	/**
+	 * Only statuses we expect, anything else is saved as a draft
+	 */
+	public static function sanitizeStatus(mixed $status): string {
+		return is_string($status) &&
+			in_array($status, self::ALLOWED_POST_STATUSES, true)
+			? $status
+			: 'draft';
+	}
+
+	/**
+	 * Drop remote meta that should never be written locally: protected keys
+	 * (leading underscore, like _wp_page_template or _thumbnail_id), the
+	 * plugin's own keys and anything without a plain string key
+	 */
+	public static function sanitizeMeta(array $meta): array {
+		$clean = [];
+
+		foreach ($meta as $key => $value) {
+			if (
+				!is_string($key) ||
+				$key === '' ||
+				is_protected_meta($key, 'post') ||
+				str_starts_with($key, 'auto_copy_posts_')
+			) {
+				continue;
+			}
+
+			$clean[$key] = $value;
+		}
+
+		return apply_filters('auto_copy_posts_meta', $clean);
+	}
+
 	/**
 	 * Fetch each set of posts and schedule each one
 	 */
@@ -169,7 +215,7 @@ class Events {
 			AutoCopy::pluginSetting('auto_copy_posts_post_title_matching'),
 		);
 
-		$title = html_entity_decode($post['title']['rendered']);
+		$title = self::sanitizeTitle($post['title']['rendered']);
 
 		if ($skip_post) {
 			// Check if post already exists with same title
@@ -238,7 +284,7 @@ class Events {
 
 		// Add any visible ACF fields to the post meta
 		$acf_fields = !empty($post['acf']) ? $post['acf'] : [];
-		$meta = array_merge($meta, $acf_fields);
+		$meta = self::sanitizeMeta(array_merge($meta, $acf_fields));
 
 		$mutated_id = AutoCopy::mutatePostId($post['id']);
 
@@ -389,7 +435,7 @@ class Events {
 			'post_date_gmt' => $post['date_gmt'],
 			'meta_input' => $meta,
 			'post_content' => $content,
-			'post_status' => $post['status'],
+			'post_status' => self::sanitizeStatus($post['status'] ?? null),
 			'post_author' => $author,
 			'post_type' => $local_post_type_single,
 			'post_category' => $category_ids,
