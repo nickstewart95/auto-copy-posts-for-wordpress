@@ -675,17 +675,29 @@ class Events {
 	public static function setFeaturedImage(
 		int $post_id,
 		string $featured_image_url,
-		string $description = null
+		?string $description = null
 	): void {
 		try {
 			// Check if image exists already, upload if not
-			$featured_image_asset = self::duplicateCheck(
+			$featured_image_asset = (int) self::duplicateCheck(
 				$post_id,
 				$featured_image_url,
 				'id',
 			);
 
 			set_post_thumbnail($post_id, $featured_image_asset);
+
+			// Keep the remote alt text, but never overwrite one edited locally
+			if (
+				!empty($description) &&
+				empty(get_post_meta($featured_image_asset, '_wp_attachment_image_alt', true))
+			) {
+				update_post_meta(
+					$featured_image_asset,
+					'_wp_attachment_image_alt',
+					sanitize_text_field($description),
+				);
+			}
 		} catch (\Throwable $e) {
 			AutoCopy::logError($e->getMessage());
 		}
