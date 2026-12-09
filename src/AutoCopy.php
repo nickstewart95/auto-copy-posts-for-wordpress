@@ -111,7 +111,7 @@ class AutoCopy {
 			1,
 		);
 
-		add_action('admin_menu', [$this, 'addMetaboxToPosts']);
+		add_action('add_meta_boxes', [$this, 'addMetaboxToPosts'], 10, 2);
 		add_action('admin_menu', [$this, 'addSettingsPage']);
 		add_action('admin_init', [$this, 'checkForManualSync']);
 
@@ -677,31 +677,37 @@ class AutoCopy {
 	/**
 	 * Call the metabox creation
 	 */
-	public function addMetaboxToPosts(): void {
-		$post_id = isset($_GET['post']) ? (int) $_GET['post'] : false;
-
-		if (!isset($post_id) && $post_id > 0) {
+	public function addMetaboxToPosts(
+		string $post_type = '',
+		$post = null
+	): void {
+		// add_meta_boxes runs once per edit screen, with the post being edited
+		if (!$post instanceof \WP_Post) {
 			return;
 		}
 
-		$url = get_post_meta($post_id, 'auto_copy_posts_original_url', true);
+		$url = get_post_meta(
+			$post->ID,
+			'auto_copy_posts_original_url',
+			true,
+		);
 
 		if (empty($url)) {
 			return;
 		}
 
-		$post_types = self::possibleLocalPostTypes();
-
-		foreach ($post_types as $type) {
-			add_meta_box(
-				'auto_copy_posts_post_information',
-				'Auto Copy Post Information',
-				[$this, 'create_post_metabox'],
-				$type,
-				'side',
-				'high',
-			);
+		if (!in_array($post_type, self::possibleLocalPostTypes(), true)) {
+			return;
 		}
+
+		add_meta_box(
+			'auto_copy_posts_post_information',
+			'Auto Copy Post Information',
+			[$this, 'create_post_metabox'],
+			$post_type,
+			'side',
+			'high',
+		);
 	}
 
 	/**
