@@ -359,7 +359,7 @@ class Events {
 
 		$excerpt = !empty($post['excerpt']['rendered'])
 			? $post['excerpt']['rendered']
-			: wp_trim_excerpt($content);
+			: self::trimExcerpt((string) $content);
 
 		// Check to see if post has been created
 		$existing_posts = self::findExistingPosts();
@@ -533,6 +533,17 @@ class Events {
 		}
 
 		return $origin . '/' . ltrim($source, '/');
+	}
+
+	/**
+	 * Plain text excerpt from the content when the remote post has none
+	 * wp_trim_excerpt() returns its argument untouched, so it cannot be used here
+	 */
+	public static function trimExcerpt(string $content): string {
+		$text = wp_strip_all_tags(strip_shortcodes($content));
+		$length = (int) apply_filters('excerpt_length', 55);
+
+		return wp_trim_words($text, $length, '…');
 	}
 
 	/**
