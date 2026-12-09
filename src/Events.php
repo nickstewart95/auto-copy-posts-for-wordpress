@@ -95,7 +95,7 @@ class Events {
 			$page_count = $response['page_count'];
 			$posts = $response['posts'];
 
-			self::schedulePostLoop($posts);
+			self::schedulePostLoop($posts, $type);
 
 			// Schedule the additional requests
 			for ($i = 2; $i < $page_count + 1; $i++) {
@@ -159,18 +159,17 @@ class Events {
 	 */
 	public static function schedulePostLoop(
 		array|null $posts,
-		string $post_type = null
+		?string $post_type = null
 	): void {
 		if (empty($posts)) {
 			AutoCopy::logError('There were no posts for ' . $post_type);
 			return;
 		}
 
-		$post_type = !empty($post_type) ?? AutoCopy::DEFAULT_POST_TYPE_PLURAL;
-
-		if (empty($posts)) {
-			return;
-		}
+		// The remote plural post type the posts came from, used to find the local type
+		$post_type = !empty($post_type)
+			? $post_type
+			: AutoCopy::DEFAULT_POST_TYPE_PLURAL;
 
 		foreach ($posts as $post) {
 			$post['post_type_plural'] = $post_type;
