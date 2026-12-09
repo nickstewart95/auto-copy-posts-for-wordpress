@@ -246,26 +246,25 @@ class Events {
 		$title = self::sanitizeTitle($post['title']['rendered']);
 
 		if ($skip_post) {
-			// Check if post already exists with same title
-			$post_exists = \post_exists(
-				$title,
-				false,
-				false,
-				$local_post_type_single,
-				false,
-			);
+			// Check if a post already exists with the same title. The encoding of
+			// quotes gets weird, so also try the title with straight and curly quotes
+			$straight_title = str_replace(['`', '’', '‘'], "'", $title);
+			$curly_title = str_replace("'", '’', $straight_title);
 
-			// Do one more check, the encoding gets weird
-			$tmp_title = str_replace('`', '\'', $title);
-			$tmp_title = str_replace('’', '\'', $title);
+			$post_exists = false;
+			foreach (array_unique([$title, $straight_title, $curly_title]) as $variant) {
+				$post_exists = \post_exists(
+					$variant,
+					false,
+					false,
+					$local_post_type_single,
+					false,
+				);
 
-			$post_exists = \post_exists(
-				$tmp_title,
-				false,
-				false,
-				$local_post_type_single,
-				false,
-			);
+				if ($post_exists) {
+					break;
+				}
+			}
 
 			if ($post_exists) {
 				delete_transient($transient);
