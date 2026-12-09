@@ -55,7 +55,7 @@
 					{{ $post->post_title }}
 				</td>
 				<td data-colname="View">
-					<a href="/wp-admin/post.php?post={{ $post->post_id }}&action=edit" target="_blank">View</a>
+					<a href="{{ admin_url('post.php?post=' . (int) $post->post_id . '&action=edit') }}" target="_blank">View</a>
 				</td>
 			</tr>
 			@endforeach

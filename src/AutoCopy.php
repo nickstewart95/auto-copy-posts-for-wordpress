@@ -893,13 +893,14 @@ WHERE meta.`meta_key` = %s
 
 		$blade = $GLOBALS['blade-autocopy'];
 
-		global $wp;
-		$current_url =
-			'/wp-admin/post.php' . add_query_arg($_GET, $wp->request);
+		// admin_url works on subdirectory installs and with a moved wp-admin
+		$current_url = admin_url('post.php?post=' . $post_id . '&action=edit');
 		$sync_url = add_query_arg(
-			'_wpnonce',
-			wp_create_nonce(self::syncNonceAction($post_id)),
-			$current_url . '&auto_copy_posts_syncing=true',
+			[
+				'auto_copy_posts_syncing' => 'true',
+				'_wpnonce' => wp_create_nonce(self::syncNonceAction($post_id)),
+			],
+			$current_url,
 		);
 
 		echo $blade->render('admin.partials.metabox', [
