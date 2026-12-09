@@ -838,13 +838,17 @@ WHERE meta_key = %s
 	 * Sync a single post
 	 */
 	public static function syncPost(int $post_id): void {
-		$posts = Posts::requestPost($post_id);
+		$post_type = AutoCopy::localSingleToPluralPostType(
+			(string) get_post_type($post_id),
+		);
+
+		$posts = Posts::requestPost($post_id, $post_type);
 
 		if (empty($posts)) {
 			return;
 		}
 
-		self::schedulePostLoop($posts);
+		self::schedulePostLoop($posts, $post_type);
 	}
 
 	/**

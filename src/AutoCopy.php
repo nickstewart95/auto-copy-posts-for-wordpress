@@ -1370,6 +1370,30 @@ WHERE meta.`meta_key` = %s
 	}
 
 	/**
+	 * Returns the remote plural post type for a local single post type
+	 * The reverse of pluralToLocalSinglePostType
+	 */
+	public static function localSingleToPluralPostType(
+		string $local_single
+	): string {
+		$name = self::findOptionNameByValue(
+			'auto_copy_posts_custom_post_type_local_single_name_',
+			$local_single,
+		);
+
+		if (!$name) {
+			return self::DEFAULT_POST_TYPE_PLURAL;
+		}
+
+		$plural = self::relatedOptionValue(
+			$name,
+			'auto_copy_posts_custom_post_type_plural_name_',
+		);
+
+		return empty($plural) ? self::DEFAULT_POST_TYPE_PLURAL : $plural;
+	}
+
+	/**
 	 * Returns the a content field by using the external post type
 	 */
 	public static function findContentFieldByPostType(
