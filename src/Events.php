@@ -469,7 +469,9 @@ class Events {
 
 				try {
 					$doc = new \DOMDocument();
-					$doc->loadHTML($content);
+					// Without an encoding hint libxml reads UTF-8 as latin-1 and
+					// non-ASCII urls no longer match the content
+					$doc->loadHTML('<?xml encoding="UTF-8">' . $content);
 					$images = $doc->getElementsByTagName('img');
 				} catch (\Throwable $e) {
 					AutoCopy::logError($e->getMessage());
@@ -478,52 +480,49 @@ class Events {
 				libxml_use_internal_errors($previous_libxml);
 			}
 
-			// Loop thru images and only grab the ones that are local
+			// Loop thru images and only grab the ones that are local, both the
+			// src and every url in the srcset (or the remote sizes would stay)
 			$old_images = [];
 			if (!empty($images)) {
 				foreach ($images as $image) {
-					$source = $image->getAttribute('src');
+					$candidates = [$image->getAttribute('src')];
 
-					// Only images hosted on the source site (or relative urls)
-					if (self::isSourceImage($source, $site_url)) {
-						// Create a random key
-						$key = Str::random(16);
-						if (!empty($old_images[$key])) {
-							$key = Str::random(16);
+					foreach (explode(',', $image->getAttribute('srcset')) as $entry) {
+						$parts = preg_split('/\s+/', trim($entry));
+						$candidates[] = $parts[0] ?? '';
+					}
+
+					foreach ($candidates as $source) {
+						// Only images hosted on the source site (or relative urls)
+						if (self::isSourceImage($source, $site_url)) {
+							$old_images[$source] = $source;
 						}
-
-						$old_images[$key] = $source;
 					}
 				}
 			}
 
 			// Download each image and store the URL
-			$new_images = [];
-			if (!empty($old_images)) {
-				foreach ($old_images as $key => $image) {
-					try {
-						// Relative urls need the source site in front to be downloaded
-						$absolute_image = self::absoluteImageUrl($image, $site_origin);
+			$replacements = [];
+			foreach ($old_images as $image) {
+				try {
+					// Relative urls need the source site in front to be downloaded
+					$absolute_image = self::absoluteImageUrl($image, $site_origin);
 
-						// Check if image exists already, upload if not
-						$image_url = self::duplicateCheck(
-							$post_id,
-							$absolute_image,
-							'src',
-						);
+					// Check if image exists already, upload if not
+					$image_url = self::duplicateCheck($post_id, $absolute_image, 'src');
 
-						$new_images[$key] = $image_url;
-					} catch (\Throwable $e) {
-						AutoCopy::logError($e->getMessage());
+					if (!empty($image_url)) {
+						$replacements[$image] = $image_url;
 					}
+				} catch (\Throwable $e) {
+					AutoCopy::logError($e->getMessage());
 				}
 			}
 
-			// Replace each instance in the post with the new URL
-			foreach ($old_images as $key => $image) {
-				if (!empty($new_images[$key])) {
-					$content = str_replace($image, $new_images[$key], $content);
-				}
+			// Replace each instance in the post with the new URL, strtr tries the
+			// longest url first so one that starts another is not cut short
+			if (!empty($replacements)) {
+				$content = strtr($content, $replacements);
 			}
 
 			// Update only the content, $data has no ID when the post was just created
