@@ -7,8 +7,20 @@
 		<p>A simple WordPress plugin that can sync posts from one WordPress site to another using the REST API.</p> 
 	</div>
 	<div class="actions">
-		<a href="/wp-admin/options-general.php?page=auto-copy-posts-wordpress&action=dispatch" class="button button-primary">Run Manual Sync</a>
-		<a href="/wp-admin/options-general.php?page=auto-copy-posts-wordpress&action=delete" class="button button-secondary">Delete Synced Posts</a>
+		<form method="post" action="{{ admin_url('options-general.php?page=auto-copy-posts-wordpress') }}" style="display:inline">
+			@php
+				wp_nonce_field('auto_copy_posts_dispatch');
+			@endphp
+			<input type="hidden" name="auto_copy_posts_action" value="dispatch" />
+			<button type="submit" class="button button-primary">Run Manual Sync</button>
+		</form>
+		<form method="post" action="{{ admin_url('options-general.php?page=auto-copy-posts-wordpress') }}" style="display:inline" onsubmit="return confirm('Permanently delete every synced post? This cannot be undone.');">
+			@php
+				wp_nonce_field('auto_copy_posts_delete');
+			@endphp
+			<input type="hidden" name="auto_copy_posts_action" value="delete" />
+			<button type="submit" class="button button-secondary">Delete Synced Posts</button>
+		</form>
 	</div>
 	<form id="settings-form" action="options.php" method="post">
 	@php

@@ -673,21 +673,35 @@ WHERE meta.`meta_key` = %s
 			return;
 		}
 
-		$page = !empty($_GET['page']) ? $_GET['page'] : null;
-		$is_auto_copy_plugin =
-			$page == 'auto-copy-posts-wordpress' ? true : false;
-
-		$action = !empty($_GET['action']) ? $_GET['action'] : null;
+		$page = !empty($_GET['page'])
+			? sanitize_text_field(wp_unslash($_GET['page']))
+			: null;
+		$is_auto_copy_plugin = $page === 'auto-copy-posts-wordpress';
 
 		if (!$is_auto_copy_plugin) {
 			return;
 		}
 
-		if (empty($action)) {
+		// Actions are POST only and need the same capability as the settings page
+		$action = !empty($_POST['auto_copy_posts_action'])
+			? sanitize_key(wp_unslash($_POST['auto_copy_posts_action']))
+			: null;
+
+		if (empty($action) || !in_array($action, ['dispatch', 'delete'], true)) {
 			return;
 		}
 
-		if ($is_auto_copy_plugin && $action == 'dispatch') {
+		if (!current_user_can('activate_plugins')) {
+			wp_die(
+				esc_html__('You do not have permission to do this.'),
+				'',
+				['response' => 403],
+			);
+		}
+
+		check_admin_referer('auto_copy_posts_' . $action);
+
+		if ($action === 'dispatch') {
 			$base_url = self::getSiteUrl();
 
 			if (empty($base_url)) {
@@ -707,7 +721,7 @@ WHERE meta.`meta_key` = %s
 
 			wp_redirect($url);
 			die();
-		} elseif ($is_auto_copy_plugin && $action == 'delete') {
+		} elseif ($action === 'delete') {
 			do_action('auto_copy_posts_delete_synced_posts');
 
 			$url = admin_url(
