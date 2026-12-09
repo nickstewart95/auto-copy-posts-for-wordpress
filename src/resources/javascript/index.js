@@ -9,17 +9,17 @@ window.onload = function () {
 				.querySelector('#settings-form table')
 				.getElementsByTagName('tbody')[0];
 
-			// The last six settings are post related and need to be duplicated
+			// The last seven settings are post related and need to be duplicated
 			// TODO - turn this into a template so its less fragile
 			var rows = document.querySelectorAll(
-				'#settings-form .form-table tr:nth-last-child(-n+6)'
+				'#settings-form .form-table tr:nth-last-child(-n+7)'
 			);
 
-			// Figure out the last ID and add one to it
+			// Figure out the last ID (it can be more than one digit) and add one
 			var last_row_id = document
 				.querySelector('#settings-form .form-table tr:last-of-type input')
 				.getAttribute('id')
-				.slice(-1);
+				.match(/(\d+)$/)[1];
 			last_row_id = Number(last_row_id);
 
 			var new_row_id = last_row_id + 1;

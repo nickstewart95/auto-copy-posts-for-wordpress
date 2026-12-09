@@ -28,8 +28,6 @@ class AutoCopy {
 	const DEFAULT_POST_TITLE_MATCHING = 'false';
 	const DEFAULT_DELETE_DUPLICATE_IMAGES = 'false';
 
-	const FIELDS_PER_GROUP = 6;
-
 	const LOG_MAX_BYTES = 1048576;
 
 	/**
@@ -339,8 +337,12 @@ class AutoCopy {
 		];
 
 		if (!empty($saved_data)) {
-			// 6 fields per post type
-			$groups = count($saved_data) / self::FIELDS_PER_GROUP;
+			// The number of groups is the highest group number saved, which keeps
+			// working if the number of fields per group changes between versions
+			$groups = 1;
+			foreach ($saved_data as $saved_field) {
+				$groups = max($groups, self::groupNumber($saved_field->option_name));
+			}
 
 			for ($i = 0; $i < $groups; $i++) {
 				$key = $i + 1;
@@ -1293,6 +1295,15 @@ WHERE meta.`meta_key` = %s
 	}
 
 	/**
+	 * The post type group number at the end of an option name, 0 if there is none
+	 */
+	public static function groupNumber(string $option_name): int {
+		return preg_match('/_(\\d+)$/', $option_name, $matches)
+			? (int) $matches[1]
+			: 0;
+	}
+
+	/**
 	 * Find the name of the first option that starts with a prefix and holds a value
 	 * Everything goes through prepare(), values can come from the remote site
 	 */
@@ -1320,7 +1331,7 @@ WHERE meta.`meta_key` = %s
 		string $matched_name,
 		string $related_prefix
 	): string|bool {
-		$id = substr($matched_name, -1);
+		$id = self::groupNumber($matched_name);
 
 		$value = get_option($related_prefix . $id, false);
 
@@ -1404,7 +1415,7 @@ WHERE meta.`meta_key` = %s
 		}
 
 		$name = self::findOptionNameByValue(
-			'auto_copy_posts_custom_post_type_single_name_1',
+			'auto_copy_posts_custom_post_type_single_name_',
 			$external_post_type_single,
 		);
 
