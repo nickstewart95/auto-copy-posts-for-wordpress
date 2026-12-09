@@ -376,7 +376,7 @@ class AutoCopy {
 
 		foreach ($fields as $field) {
 			register_setting('auto_copy_posts_wordpress', $field['name'], [
-				'sanitize_callback' => 'sanitize_text_field',
+				'sanitize_callback' => $this->settingSanitizer($field['name']),
 			]);
 
 			add_settings_field(
@@ -406,6 +406,96 @@ class AutoCopy {
 				$field,
 			);
 		}
+	}
+
+	/**
+	 * Validate a setting on save, an invalid value keeps the previous one
+	 */
+	public function settingSanitizer(string $name): callable {
+		return function ($value) use ($name) {
+			$value = is_string($value) ? trim(sanitize_text_field($value)) : '';
+			$previous = get_option($name);
+
+			$reject = function (string $message) use ($name, $previous) {
+				add_settings_error($name, $name . '_invalid', $message);
+
+				return $previous;
+			};
+
+			switch ($name) {
+				case 'auto_copy_posts_site_url':
+					if ($value === '') {
+						return '';
+					}
+
+					$url = esc_url_raw($value, ['http', 'https']);
+
+					if (empty($url) || empty(parse_url($url, PHP_URL_HOST))) {
+						return $reject(
+							'Site URL must be a full URL starting with https://',
+						);
+					}
+
+					return untrailingslashit($url);
+
+				case 'auto_copy_posts_post_per_page':
+					if (!ctype_digit($value) || (int) $value < 1) {
+						return $reject('Posts per page must be a number from 1 to 100');
+					}
+
+					// The WordPress REST API rejects anything over 100
+					return (string) min((int) $value, 100);
+
+				case 'auto_copy_posts_author_id':
+					if (!ctype_digit($value) || !get_userdata((int) $value)) {
+						return $reject('Author ID must be the ID of an existing user');
+					}
+
+					return (string) (int) $value;
+
+				case 'auto_copy_posts_sync_schedule':
+					if (!self::isValidCron($value)) {
+						return $reject(
+							'Sync schedule must be a valid cron expression, like 0 4,14 * * *',
+						);
+					}
+
+					return $value;
+
+				case 'auto_copy_posts_log_errors':
+				case 'auto_copy_posts_post_images':
+				case 'auto_copy_posts_delete_duplicate_images':
+				case 'auto_copy_posts_post_title_matching':
+					$truthy = ['true', '1', 'yes', 'on'];
+
+					return in_array(strtolower($value), $truthy, true)
+						? 'true'
+						: 'false';
+			}
+
+			return $value;
+		};
+	}
+
+	/**
+	 * Check a cron expression with the parser Action Scheduler uses
+	 */
+	public static function isValidCron(string $schedule): bool {
+		if (!preg_match('/^(\\S+\\s+){4}\\S+$/', $schedule)) {
+			return false;
+		}
+
+		if (!class_exists('CronExpression')) {
+			return true;
+		}
+
+		try {
+			\CronExpression::factory($schedule);
+		} catch (\Throwable $e) {
+			return false;
+		}
+
+		return true;
 	}
 
 	/**
