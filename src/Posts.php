@@ -2,17 +2,38 @@
 
 namespace Nickstewart\AutoCopy;
 
+if (!defined('ABSPATH')) {
+	exit();
+}
+
 use Nickstewart\AutoCopy\AutoCopy;
 
 use GuzzleHttp\Client;
 
 class Posts {
+	const CONNECT_TIMEOUT_SECONDS = 10;
+	const REQUEST_TIMEOUT_SECONDS = 30;
+
+	/**
+	 * HTTP client for the source site. Guzzle waits forever by default, which
+	 * would hold a queue runner on a slow or unresponsive source
+	 */
+	public static function client(string $base_url): Client {
+		$options = apply_filters('auto_copy_posts_http_options', [
+			'base_uri' => $base_url,
+			'connect_timeout' => self::CONNECT_TIMEOUT_SECONDS,
+			'timeout' => self::REQUEST_TIMEOUT_SECONDS,
+		]);
+
+		return new Client($options);
+	}
+
 	/**
 	 * Helper function that returns a set of posts
 	 */
 	public static function requestPosts(
 		int $page,
-		string $post_type = null
+		?string $post_type = null
 	): bool|array {
 		$base_url = AutoCopy::getSiteUrl();
 
@@ -28,9 +49,7 @@ class Posts {
 			AutoCopy::pluginSetting('auto_copy_posts_post_per_page'),
 		);
 
-		$client = new Client([
-			'base_uri' => $base_url,
-		]);
+		$client = self::client($base_url);
 
 		try {
 			$response = $client->request('GET', $post_type, [
@@ -78,12 +97,20 @@ class Posts {
 	/**
 	 * Helper function that returns a single post
 	 */
-	public static function requestPost(int $post_id) {
+	public static function requestPost(
+		int $post_id,
+		?string $post_type = null
+	): ?array {
 		$original_post_id = get_post_meta(
 			$post_id,
 			'auto_copy_posts_original_id',
 			true,
 		);
+
+		if (empty($original_post_id)) {
+			AutoCopy::logError('No original post id found for post ' . $post_id);
+			return null;
+		}
 
 		$original_post_id_stripped = AutoCopy::stripPostId($original_post_id);
 
@@ -91,17 +118,22 @@ class Posts {
 
 		if (empty($base_url)) {
 			AutoCopy::logError('No site url set when requesting post');
-			return;
+			return null;
+		}
+
+		// The remote plural post type, worked out from the local post's type
+		if (empty($post_type)) {
+			$post_type = AutoCopy::localSingleToPluralPostType(
+				(string) get_post_type($post_id),
+			);
 		}
 
 		$post_type = apply_filters(
 			'auto_copy_posts_post_type_plural',
-			AutoCopy::pluginSetting('auto_copy_posts_post_type_plural'),
+			$post_type,
 		);
 
-		$client = new Client([
-			'base_uri' => $base_url,
-		]);
+		$client = self::client($base_url);
 
 		try {
 			$response = $client->request('GET', $post_type, [
@@ -115,13 +147,17 @@ class Posts {
 				$error_message =
 					'Error fetching single post: ' . $response->getStatusCode();
 				AutoCopy::logError($error_message);
+
+				return null;
 			}
 		} catch (\Exception $e) {
 			AutoCopy::logError($e->getMessage());
-			return;
+			return null;
 		}
 
-		return json_decode($response->getBody(), true);
+		$posts = json_decode($response->getBody(), true);
+
+		return is_array($posts) ? $posts : null;
 	}
 
 	/**
@@ -137,9 +173,7 @@ class Posts {
 			return false;
 		}
 
-		$client = new Client([
-			'base_uri' => $base_url,
-		]);
+		$client = self::client($base_url);
 
 		try {
 			$response = $client->request('GET', 'media/' . $id, [
@@ -166,6 +200,15 @@ class Posts {
 
 		$attachment = json_decode($response->getBody(), true);
 
-		return $attachment['guid']['rendered'];
+		// source_url is the file's URL, guid is only an identifier and can point
+		// at an old domain or http
+		$url = $attachment['source_url'] ?? ($attachment['guid']['rendered'] ?? '');
+
+		if (empty($url) || !is_string($url)) {
+			AutoCopy::logError('No source url found for attachment ' . $id);
+			return false;
+		}
+
+		return $url;
 	}
 }

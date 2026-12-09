@@ -7,8 +7,20 @@
 		<p>A simple WordPress plugin that can sync posts from one WordPress site to another using the REST API.</p> 
 	</div>
 	<div class="actions">
-		<a href="/wp-admin/options-general.php?page=auto-copy-posts-wordpress&action=dispatch" class="button button-primary">Run Manual Sync</a>
-		<a href="/wp-admin/options-general.php?page=auto-copy-posts-wordpress&action=delete" class="button button-secondary">Delete Synced Posts</a>
+		<form method="post" action="{{ admin_url('options-general.php?page=auto-copy-posts-wordpress') }}" style="display:inline">
+			@php
+				wp_nonce_field('auto_copy_posts_dispatch');
+			@endphp
+			<input type="hidden" name="auto_copy_posts_action" value="dispatch" />
+			<button type="submit" class="button button-primary">Run Manual Sync</button>
+		</form>
+		<form method="post" action="{{ admin_url('options-general.php?page=auto-copy-posts-wordpress') }}" style="display:inline" onsubmit="return confirm('Permanently delete every synced post? This cannot be undone.');">
+			@php
+				wp_nonce_field('auto_copy_posts_delete');
+			@endphp
+			<input type="hidden" name="auto_copy_posts_action" value="delete" />
+			<button type="submit" class="button button-secondary">Delete Synced Posts</button>
+		</form>
 	</div>
 	<form id="settings-form" action="options.php" method="post">
 	@php
@@ -43,12 +55,17 @@
 					{{ $post->post_title }}
 				</td>
 				<td data-colname="View">
-					<a href="/wp-admin/post.php?post={{ $post->post_id }}&action=edit" target="_blank">View</a>
+					<a href="{{ admin_url('post.php?post=' . (int) $post->post_id . '&action=edit') }}" target="_blank">View</a>
 				</td>
 			</tr>
 			@endforeach
 		</tbody>
 	</table>
+	@if (!empty($pagination))
+		<div class="tablenav bottom">
+			<div class="tablenav-pages"><span class="displaying-num">{{ $total_posts }} items</span> {!! $pagination !!}</div>
+		</div>
+	@endif
 	<h3>Errors</h3>
 	@if (!empty($errors))
 		<blockquote>

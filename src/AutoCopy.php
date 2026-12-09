@@ -2,6 +2,10 @@
 
 namespace Nickstewart\AutoCopy;
 
+if (!defined('ABSPATH')) {
+	exit();
+}
+
 use Nickstewart\AutoCopy\Events;
 
 use Carbon\Carbon;
@@ -24,7 +28,7 @@ class AutoCopy {
 	const DEFAULT_POST_TITLE_MATCHING = 'false';
 	const DEFAULT_DELETE_DUPLICATE_IMAGES = 'false';
 
-	const FIELDS_PER_GROUP = 6;
+	const LOG_MAX_BYTES = 1048576;
 
 	/**
 	 * Class instance
@@ -51,21 +55,111 @@ class AutoCopy {
 
 	/**
 	 * Deletes plugin data on uninstall
-	 * Doesn't delete auto_copy_posts_registered_taxonomies
+	 * Doesn't delete auto_copy_posts_registered_taxonomies, the synced posts and
+	 * their terms stay, and removing it would unregister the taxonomies they use
 	 */
 	public function delete(): void {
-		// Delete options
-		$fields = self::pluginSettingFields();
+		global $wpdb;
 
-		foreach ($fields as $field) {
+		// Settings
+		foreach (self::pluginSettingFields() as $field) {
 			delete_option($field['name']);
 		}
 
-		// Remove jobs
-		as_unschedule_all_actions('auto_copy_posts_sync');
-		as_unschedule_all_actions('auto_copy_posts_fetch_posts');
-		as_unschedule_all_actions('auto_copy_posts_create_post');
-		as_unschedule_all_actions('auto_copy_posts_sync_single_post');
+		// Post type settings, there is one set per post type group
+		$option_names = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT option_name FROM {$wpdb->prefix}options WHERE option_name LIKE %s",
+				$wpdb->esc_like('auto_copy_posts_custom_post_type_') . '%',
+			),
+		);
+
+		foreach ($option_names as $option_name) {
+			delete_option($option_name);
+		}
+
+		// Post data waiting in transients (the timeout rows go with them)
+		$wpdb->query(
+			$wpdb->prepare(
+				"DELETE FROM {$wpdb->prefix}options WHERE option_name LIKE %s OR option_name LIKE %s",
+				$wpdb->esc_like('_transient_auto_copy_posts_temp_') . '%',
+				$wpdb->esc_like('_transient_timeout_auto_copy_posts_temp_') . '%',
+			),
+		);
+
+		self::deleteScheduledActions();
+		self::deleteUploadsDirectory('auto-copy-posts-logs');
+		self::deleteUploadsDirectory('auto-copy-posts-cache');
+	}
+
+	/**
+	 * Remove the plugin's jobs from Action Scheduler
+	 * The main plugin file (and so Action Scheduler) is not loaded during an
+	 * uninstall, so the as_* functions are not available and this uses its tables
+	 */
+	private static function deleteScheduledActions(): void {
+		global $wpdb;
+
+		$actions = $wpdb->prefix . 'actionscheduler_actions';
+		$logs = $wpdb->prefix . 'actionscheduler_logs';
+
+		$table_exists = $wpdb->get_var(
+			$wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($actions)),
+		);
+
+		if (!$table_exists) {
+			return;
+		}
+
+		$hooks = [
+			'auto_copy_posts_sync',
+			'auto_copy_posts_fetch_posts',
+			'auto_copy_posts_create_post',
+			'auto_copy_posts_sync_single_post',
+			'auto_copy_posts_delete_synced_posts',
+			'auto_copy_posts_delete_post',
+		];
+		$placeholders = implode(', ', array_fill(0, count($hooks), '%s'));
+
+		// Logs first, they point at the actions
+		$wpdb->query(
+			$wpdb->prepare(
+				"DELETE logs FROM {$logs} AS logs INNER JOIN {$actions} AS actions ON logs.action_id = actions.action_id WHERE actions.hook IN ({$placeholders})",
+				...$hooks,
+			),
+		);
+
+		$wpdb->query(
+			$wpdb->prepare(
+				"DELETE FROM {$actions} WHERE hook IN ({$placeholders})",
+				...$hooks,
+			),
+		);
+	}
+
+	/**
+	 * Remove a folder the plugin created in the uploads folder, and its files
+	 */
+	private static function deleteUploadsDirectory(string $name): void {
+		$uploads = wp_upload_dir(null, false);
+
+		if (empty($uploads['basedir'])) {
+			return;
+		}
+
+		$dir = trailingslashit($uploads['basedir']) . $name;
+
+		if (!is_dir($dir)) {
+			return;
+		}
+
+		foreach (glob($dir . '/{,.}*', GLOB_BRACE) ?: [] as $file) {
+			if (is_file($file)) {
+				wp_delete_file($file);
+			}
+		}
+
+		@rmdir($dir);
 	}
 
 	/**
@@ -78,7 +172,7 @@ class AutoCopy {
 			'auto_copy_posts_fetch_posts',
 			[Events::class, 'fetchPosts'],
 			10,
-			2,
+			3,
 		);
 		add_action(
 			'auto_copy_posts_create_post',
@@ -107,9 +201,9 @@ class AutoCopy {
 			1,
 		);
 
-		add_action('admin_menu', [$this, 'addMetaboxToPosts']);
+		add_action('add_meta_boxes', [$this, 'addMetaboxToPosts'], 10, 2);
 		add_action('admin_menu', [$this, 'addSettingsPage']);
-		add_action('wp_loaded', [$this, 'checkForManualSync']);
+		add_action('admin_init', [$this, 'checkForManualSync']);
 
 		add_action(
 			'admin_enqueue_scripts',
@@ -333,8 +427,12 @@ class AutoCopy {
 		];
 
 		if (!empty($saved_data)) {
-			// 6 fields per post type
-			$groups = count($saved_data) / self::FIELDS_PER_GROUP;
+			// The number of groups is the highest group number saved, which keeps
+			// working if the number of fields per group changes between versions
+			$groups = 1;
+			foreach ($saved_data as $saved_field) {
+				$groups = max($groups, self::groupNumber($saved_field->option_name));
+			}
 
 			for ($i = 0; $i < $groups; $i++) {
 				$key = $i + 1;
@@ -374,7 +472,7 @@ class AutoCopy {
 
 		foreach ($fields as $field) {
 			register_setting('auto_copy_posts_wordpress', $field['name'], [
-				'sanitize_callback' => 'sanitize_text_field',
+				'sanitize_callback' => $this->settingSanitizer($field['name']),
 			]);
 
 			add_settings_field(
@@ -407,6 +505,96 @@ class AutoCopy {
 	}
 
 	/**
+	 * Validate a setting on save, an invalid value keeps the previous one
+	 */
+	public function settingSanitizer(string $name): callable {
+		return function ($value) use ($name) {
+			$value = is_string($value) ? trim(sanitize_text_field($value)) : '';
+			$previous = get_option($name);
+
+			$reject = function (string $message) use ($name, $previous) {
+				add_settings_error($name, $name . '_invalid', $message);
+
+				return $previous;
+			};
+
+			switch ($name) {
+				case 'auto_copy_posts_site_url':
+					if ($value === '') {
+						return '';
+					}
+
+					$url = esc_url_raw($value, ['http', 'https']);
+
+					if (empty($url) || empty(parse_url($url, PHP_URL_HOST))) {
+						return $reject(
+							'Site URL must be a full URL starting with https://',
+						);
+					}
+
+					return untrailingslashit($url);
+
+				case 'auto_copy_posts_post_per_page':
+					if (!ctype_digit($value) || (int) $value < 1) {
+						return $reject('Posts per page must be a number from 1 to 100');
+					}
+
+					// The WordPress REST API rejects anything over 100
+					return (string) min((int) $value, 100);
+
+				case 'auto_copy_posts_author_id':
+					if (!ctype_digit($value) || !get_userdata((int) $value)) {
+						return $reject('Author ID must be the ID of an existing user');
+					}
+
+					return (string) (int) $value;
+
+				case 'auto_copy_posts_sync_schedule':
+					if (!self::isValidCron($value)) {
+						return $reject(
+							'Sync schedule must be a valid cron expression, like 0 4,14 * * *',
+						);
+					}
+
+					return $value;
+
+				case 'auto_copy_posts_log_errors':
+				case 'auto_copy_posts_post_images':
+				case 'auto_copy_posts_delete_duplicate_images':
+				case 'auto_copy_posts_post_title_matching':
+					$truthy = ['true', '1', 'yes', 'on'];
+
+					return in_array(strtolower($value), $truthy, true)
+						? 'true'
+						: 'false';
+			}
+
+			return $value;
+		};
+	}
+
+	/**
+	 * Check a cron expression with the parser Action Scheduler uses
+	 */
+	public static function isValidCron(string $schedule): bool {
+		if (!preg_match('/^(\\S+\\s+){4}\\S+$/', $schedule)) {
+			return false;
+		}
+
+		if (!class_exists('CronExpression')) {
+			return true;
+		}
+
+		try {
+			\CronExpression::factory($schedule);
+		} catch (\Throwable $e) {
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
 	 * Save settings that have not been registered yet
 	 */
 	public function saveUnregisteredSettings(): void {
@@ -414,8 +602,21 @@ class AutoCopy {
 			return;
 		}
 
+		// Same capability options.php requires, checked before anything is saved
+		if (!current_user_can('manage_options')) {
+			return;
+		}
+
+		$nonce = isset($_POST['_wpnonce'])
+			? sanitize_text_field(wp_unslash($_POST['_wpnonce']))
+			: '';
+
+		if (!wp_verify_nonce($nonce, 'auto_copy_posts_wordpress-options')) {
+			return;
+		}
+
 		// Remove fields that are already registered
-		$data = $_POST;
+		$data = wp_unslash($_POST);
 		$default_fields = self::pluginSettingFields();
 		$default_post_type_fields = self::plugin_setting_post_type_fields();
 
@@ -430,12 +631,14 @@ class AutoCopy {
 		// One last check to prevent data from sneaking in
 		$fields_to_update = [];
 		foreach ($data as $key => $value) {
-			$test = preg_match('/auto_copy_posts_custom_post_type_/', $key);
+			// Option names must start with the prefix and end in a group number
+			$test = preg_match(
+				'/^auto_copy_posts_custom_post_type_[a-z_]+_[0-9]+$/',
+				(string) $key,
+			);
 
-			if ($test) {
-				$clean_value = sanitize_text_field($value);
-
-				$fields_to_update[$key] = $clean_value;
+			if ($test && is_string($value)) {
+				$fields_to_update[$key] = sanitize_text_field($value);
 			}
 		}
 
@@ -461,26 +664,30 @@ class AutoCopy {
 		}
 
 		foreach ($registered_taxonomies as $taxonomy) {
-			$pretty_name = str_replace('-', ' ', $taxonomy['name']);
-			$pretty_name = ucwords($pretty_name);
-
-			$args = [
-				'hierarchical' => true,
-				'show_ui' => true,
-				'show_admin_column' => true,
-				'has_archive' => true,
-				'labels' => [
-					'name' => $pretty_name,
-					'singular_name' => $pretty_name,
-				],
-			];
-
 			register_taxonomy(
 				$taxonomy['name'],
 				[$taxonomy['post_type_single']],
-				$args,
+				self::taxonomyArgs($taxonomy['name']),
 			);
 		}
+	}
+
+	/**
+	 * Arguments for a taxonomy created by the plugin
+	 */
+	public static function taxonomyArgs(string $name): array {
+		$pretty_name = ucwords(str_replace(['-', '_'], ' ', $name));
+
+		return [
+			'hierarchical' => true,
+			'show_ui' => true,
+			'show_admin_column' => true,
+			'has_archive' => true,
+			'labels' => [
+				'name' => $pretty_name,
+				'singular_name' => $pretty_name,
+			],
+		];
 	}
 
 	/**
@@ -519,17 +726,69 @@ class AutoCopy {
 	 */
 	public static function initBladeViews() {
 		$views = __DIR__ . '/resources/pages';
-		$cache = __DIR__ . '/cache';
 
-		return new Blade($views, $cache);
+		return new Blade($views, self::bladeCacheDir());
+	}
+
+	/**
+	 * Where Blade writes compiled templates. The plugin folder is not always
+	 * writable (read only deploys), so fall back to the uploads folder
+	 */
+	public static function bladeCacheDir(): string {
+		$plugin_cache = __DIR__ . '/cache';
+
+		if (
+			(is_dir($plugin_cache) || wp_mkdir_p($plugin_cache)) &&
+			wp_is_writable($plugin_cache)
+		) {
+			return $plugin_cache;
+		}
+
+		$uploads = wp_upload_dir(null, false);
+
+		if (empty($uploads['error']) && !empty($uploads['basedir'])) {
+			$dir = trailingslashit($uploads['basedir']) . 'auto-copy-posts-cache';
+
+			if (self::protectedDirectory($dir)) {
+				return $dir;
+			}
+		}
+
+		return get_temp_dir();
+	}
+
+	/**
+	 * Create a folder that cannot be browsed or requested directly
+	 */
+	public static function protectedDirectory(string $dir): bool {
+		if (is_dir($dir)) {
+			return true;
+		}
+
+		if (!wp_mkdir_p($dir)) {
+			return false;
+		}
+
+		// Apache 2.4 and 2.2 deny rules, plus an index file for other servers
+		file_put_contents(
+			$dir . '/.htaccess',
+			"<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder allow,deny\nDeny from all\n</IfModule>\n",
+		);
+		file_put_contents($dir . '/index.php', "<?php\n// Silence is golden.\n");
+
+		return true;
 	}
 
 	/**
 	 * Enqueue plugin scripts and styles
 	 */
 	public static function pluginScriptsStyles(): void {
-		$screen = get_current_screen();
-		if ($screen->base != 'settings_page_auto-copy-posts-wordpress') {
+		// The screen is not always set, for example in some ajax requests
+		$screen = function_exists('get_current_screen')
+			? get_current_screen()
+			: null;
+
+		if (!$screen || $screen->base != 'settings_page_auto-copy-posts-wordpress') {
 			return;
 		}
 
@@ -560,31 +819,37 @@ class AutoCopy {
 	/**
 	 * Call the metabox creation
 	 */
-	public function addMetaboxToPosts(): void {
-		$post_id = isset($_GET['post']) ? (int) $_GET['post'] : false;
-
-		if (!isset($post_id) && $post_id > 0) {
+	public function addMetaboxToPosts(
+		string $post_type = '',
+		$post = null
+	): void {
+		// add_meta_boxes runs once per edit screen, with the post being edited
+		if (!$post instanceof \WP_Post) {
 			return;
 		}
 
-		$url = get_post_meta($post_id, 'auto_copy_posts_original_url', true);
+		$url = get_post_meta(
+			$post->ID,
+			'auto_copy_posts_original_url',
+			true,
+		);
 
 		if (empty($url)) {
 			return;
 		}
 
-		$post_types = self::possibleLocalPostTypes();
-
-		foreach ($post_types as $type) {
-			add_meta_box(
-				'auto_copy_posts_post_information',
-				'Auto Copy Post Information',
-				[$this, 'create_post_metabox'],
-				$type,
-				'side',
-				'high',
-			);
+		if (!in_array($post_type, self::possibleLocalPostTypes(), true)) {
+			return;
 		}
+
+		add_meta_box(
+			'auto_copy_posts_post_information',
+			'Auto Copy Post Information',
+			[$this, 'create_post_metabox'],
+			$post_type,
+			'side',
+			'high',
+		);
 	}
 
 	/**
@@ -610,6 +875,17 @@ class AutoCopy {
 		$blade = $GLOBALS['blade-autocopy'];
 		$notice = null;
 
+		// The table can be long, so show it a page at a time
+		$per_page = 50;
+		$paged = isset($_GET['paged']) ? max(1, absint($_GET['paged'])) : 1;
+
+		$total = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT COUNT(*) FROM {$wpdb->prefix}postmeta WHERE meta_key = %s",
+				'auto_copy_posts_original_id',
+			),
+		);
+
 		$posts = $wpdb->get_results(
 			$wpdb->prepare(
 				"
@@ -617,17 +893,34 @@ SELECT meta.`post_id`, meta.`meta_value`, posts.`post_title`, posts.`post_date`
 FROM {$wpdb->prefix}postmeta as `meta`
 LEFT JOIN {$wpdb->prefix}posts as `posts` ON meta.`post_id` = posts.`id`
 WHERE meta.`meta_key` = %s
+ORDER BY posts.`post_date` DESC
+LIMIT %d OFFSET %d
 ",
 				'auto_copy_posts_original_id',
+				$per_page,
+				($paged - 1) * $per_page,
 			),
 		);
 
+		$pagination = paginate_links([
+			'base' => add_query_arg(
+				'paged',
+				'%#%',
+				admin_url('options-general.php?page=auto-copy-posts-wordpress'),
+			),
+			'format' => '',
+			'current' => $paged,
+			'total' => max(1, (int) ceil($total / $per_page)),
+		]);
+
 		$errors = '';
 
-		$error_log = plugin_dir_path(__FILE__) . 'error.log';
+		$error_log = self::logFilePath();
 
-		if (file_exists($error_log)) {
-			$errors = nl2br(file_get_contents($error_log));
+		if ($error_log && file_exists($error_log)) {
+			// Log lines contain remote data (titles, exception text), so escape
+			// before adding the <br /> tags the template prints unescaped
+			$errors = nl2br(esc_html((string) file_get_contents($error_log)));
 		}
 
 		if (isset($_GET['notice'])) {
@@ -641,6 +934,8 @@ WHERE meta.`meta_key` = %s
 
 		echo $blade->render('admin.settings', [
 			'posts' => $posts,
+			'total_posts' => $total,
+			'pagination' => $pagination,
 			'errors' => $errors,
 			'plugin_version' => AUTO_COPY_POSTS_VERSION,
 			'notice' => $notice,
@@ -673,21 +968,35 @@ WHERE meta.`meta_key` = %s
 			return;
 		}
 
-		$page = !empty($_GET['page']) ? $_GET['page'] : null;
-		$is_auto_copy_plugin =
-			$page == 'auto-copy-posts-wordpress' ? true : false;
-
-		$action = !empty($_GET['action']) ? $_GET['action'] : null;
+		$page = !empty($_GET['page'])
+			? sanitize_text_field(wp_unslash($_GET['page']))
+			: null;
+		$is_auto_copy_plugin = $page === 'auto-copy-posts-wordpress';
 
 		if (!$is_auto_copy_plugin) {
 			return;
 		}
 
-		if (empty($action)) {
+		// Actions are POST only and need the same capability as the settings page
+		$action = !empty($_POST['auto_copy_posts_action'])
+			? sanitize_key(wp_unslash($_POST['auto_copy_posts_action']))
+			: null;
+
+		if (empty($action) || !in_array($action, ['dispatch', 'delete'], true)) {
 			return;
 		}
 
-		if ($is_auto_copy_plugin && $action == 'dispatch') {
+		if (!current_user_can('activate_plugins')) {
+			wp_die(
+				esc_html__('You do not have permission to do this.'),
+				'',
+				['response' => 403],
+			);
+		}
+
+		check_admin_referer('auto_copy_posts_' . $action);
+
+		if ($action === 'dispatch') {
 			$base_url = self::getSiteUrl();
 
 			if (empty($base_url)) {
@@ -699,7 +1008,8 @@ WHERE meta.`meta_key` = %s
 				die();
 			}
 
-			do_action('auto_copy_posts_sync');
+			// Someone clicked the button, so copy everything even if unchanged
+			Events::schedulePosts(true);
 
 			$url = admin_url(
 				'options-general.php?page=auto-copy-posts-wordpress&notice=dispatch',
@@ -707,7 +1017,7 @@ WHERE meta.`meta_key` = %s
 
 			wp_redirect($url);
 			die();
-		} elseif ($is_auto_copy_plugin && $action == 'delete') {
+		} elseif ($action === 'delete') {
 			do_action('auto_copy_posts_delete_synced_posts');
 
 			$url = admin_url(
@@ -754,10 +1064,15 @@ WHERE meta.`meta_key` = %s
 
 		$blade = $GLOBALS['blade-autocopy'];
 
-		global $wp;
-		$current_url =
-			'/wp-admin/post.php' . add_query_arg($_GET, $wp->request);
-		$sync_url = $current_url . '&auto_copy_posts_syncing=true';
+		// admin_url works on subdirectory installs and with a moved wp-admin
+		$current_url = admin_url('post.php?post=' . $post_id . '&action=edit');
+		$sync_url = add_query_arg(
+			[
+				'auto_copy_posts_syncing' => 'true',
+				'_wpnonce' => wp_create_nonce(self::syncNonceAction($post_id)),
+			],
+			$current_url,
+		);
 
 		echo $blade->render('admin.partials.metabox', [
 			'url' => $url,
@@ -770,18 +1085,39 @@ WHERE meta.`meta_key` = %s
 	}
 
 	/**
+	 * Nonce action for syncing a single post
+	 */
+	public static function syncNonceAction(int $post_id): string {
+		return 'auto_copy_posts_sync_' . $post_id;
+	}
+
+	/**
 	 * Run a manual sync
 	 */
 	public function checkForManualSync(): void {
-		$is_syncing = !empty($_GET['auto_copy_posts_syncing'])
-			? $_GET['auto_copy_posts_syncing']
-			: false;
-
-		if (!$is_syncing) {
+		// Admin only, never on the front end
+		if (!is_admin() || empty($_GET['auto_copy_posts_syncing'])) {
 			return;
 		}
 
-		$post_id = $_GET['post'];
+		$post_id = isset($_GET['post']) ? absint($_GET['post']) : 0;
+
+		if (!$post_id || !current_user_can('edit_post', $post_id)) {
+			return;
+		}
+
+		$nonce = isset($_GET['_wpnonce'])
+			? sanitize_text_field(wp_unslash($_GET['_wpnonce']))
+			: '';
+
+		if (!wp_verify_nonce($nonce, self::syncNonceAction($post_id))) {
+			return;
+		}
+
+		// Only posts that were copied by this plugin can be synced
+		if (!get_post_meta($post_id, 'auto_copy_posts_original_id', true)) {
+			return;
+		}
 
 		// Check to make sure its not already scheduled
 		$scheduled_job = as_get_scheduled_actions(
@@ -789,7 +1125,7 @@ WHERE meta.`meta_key` = %s
 				'hook' => 'auto_copy_posts_sync_single_post',
 				'status' => 'pending',
 				'args' => [
-					'post_id' => (string) $post_id,
+					'post_id' => $post_id,
 				],
 			],
 			'ARRAY_A',
@@ -923,21 +1259,58 @@ WHERE meta.`meta_key` = %s
 	}
 
 	/**
-	 * Append site url to post id
+	 * The scheme and host of a url, no path or trailing slash
+	 */
+	public static function siteOrigin(string $url): string {
+		$parts = parse_url($url);
+
+		if (empty($parts['host'])) {
+			return '';
+		}
+
+		$scheme = !empty($parts['scheme']) ? $parts['scheme'] : 'https';
+		$port = !empty($parts['port']) ? ':' . $parts['port'] : '';
+
+		return $scheme . '://' . $parts['host'] . $port;
+	}
+
+	/**
+	 * The host of the site being copied from, lowercase and without www.
+	 * Empty if the site url is not set or has no host
+	 */
+	public static function siteHost(): string {
+		$host = parse_url(self::getSiteUrl(), PHP_URL_HOST);
+
+		return empty($host) ? '' : Events::normalizeHost($host);
+	}
+
+	/**
+	 * Append the full site host to the post id, so sites that only differ in
+	 * a subdomain or in the domain ending can not share an id
+	 * Empty if there is no site host
 	 */
 	public static function mutatePostId(int $id): string {
-		//site url with id append
-		$site_url = self::getSiteUrl();
+		$host = self::siteHost();
 
-		$url_array = parse_url($site_url);
-		$host = $url_array['host'];
+		return $host === '' ? '' : $host . '_' . $id;
+	}
+
+	/**
+	 * The id format used before the full host was included, it only kept the second to last host label
+	 * (example.co.uk became co). Only used to find posts copied by older versions
+	 */
+	public static function legacyPostId(int $id): string {
+		$host = self::siteHost();
+
+		if ($host === '') {
+			return '';
+		}
+
 		$host_url_parts = explode('.', $host);
 
 		array_pop($host_url_parts);
 
-		$host_top_level = end($host_url_parts);
-
-		return $host_top_level . '_' . $id;
+		return (string) end($host_url_parts) . '_' . $id;
 	}
 
 	/**
@@ -962,7 +1335,19 @@ WHERE meta.`meta_key` = %s
 			return;
 		}
 
-		$log_file = plugin_dir_path(__FILE__) . 'error.log';
+		$log_file = self::logFilePath();
+
+		if (!$log_file) {
+			return;
+		}
+
+		// Start over rather than growing forever
+		if (
+			file_exists($log_file) &&
+			filesize($log_file) > self::LOG_MAX_BYTES
+		) {
+			wp_delete_file($log_file);
+		}
 
 		$error_message = $error_message . PHP_EOL;
 
@@ -970,10 +1355,33 @@ WHERE meta.`meta_key` = %s
 	}
 
 	/**
+	 * Path to the error log, kept in uploads so it survives plugin updates
+	 * The directory is protected and the file name is not guessable
+	 * Returns an empty string if the directory cannot be created
+	 */
+	public static function logFilePath(): string {
+		$uploads = wp_upload_dir(null, false);
+
+		if (!empty($uploads['error']) || empty($uploads['basedir'])) {
+			return '';
+		}
+
+		$dir = trailingslashit($uploads['basedir']) . 'auto-copy-posts-logs';
+
+		if (!self::protectedDirectory($dir)) {
+			return '';
+		}
+
+		$name = 'error-' . substr(wp_hash('auto_copy_posts_log'), 0, 16) . '.log';
+
+		return $dir . '/' . $name;
+	}
+
+	/**
 	 * Grab setting value
 	 * Not a fan of this, but wanted to keep defaults if you didn't touch the settings
 	 */
-	public static function pluginSetting($setting): string {
+	public static function pluginSetting($setting): string|bool {
 		if ($setting == 'auto_copy_posts_sync_schedule') {
 			return get_option(
 				'auto_copy_posts_sync_schedule',
@@ -1098,53 +1506,113 @@ WHERE meta.`meta_key` = %s
 	}
 
 	/**
+	 * The post type group number at the end of an option name, 0 if there is none
+	 */
+	public static function groupNumber(string $option_name): int {
+		return preg_match('/_(\\d+)$/', $option_name, $matches)
+			? (int) $matches[1]
+			: 0;
+	}
+
+	/**
+	 * Find the name of the first option that starts with a prefix and holds a value
+	 * Everything goes through prepare(), values can come from the remote site
+	 */
+	private static function findOptionNameByValue(
+		string $prefix,
+		string $value
+	): string|bool {
+		global $wpdb;
+
+		$name = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT option_name FROM {$wpdb->prefix}options WHERE option_name LIKE %s AND option_value = %s ORDER BY option_id LIMIT 1",
+				$wpdb->esc_like($prefix) . '%',
+				$value,
+			),
+		);
+
+		return !empty($name) ? $name : false;
+	}
+
+	/**
+	 * Read the option that shares a numeric suffix with the matched option
+	 */
+	private static function relatedOptionValue(
+		string $matched_name,
+		string $related_prefix
+	): string|bool {
+		$id = self::groupNumber($matched_name);
+
+		$value = get_option($related_prefix . $id, false);
+
+		return $value === false ? false : (string) $value;
+	}
+
+	/**
 	 * Returns the a local single post type from a external plural post type
 	 */
 	public static function pluralToLocalSinglePostType(string $plural): string {
-		global $wpdb;
-		$plural_query = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name LIKE 'auto_copy_posts_custom_post_type_plural_name_%' AND option_value ='{$plural}' LIMIT 1",
+		$name = self::findOptionNameByValue(
+			'auto_copy_posts_custom_post_type_plural_name_',
+			$plural,
 		);
 
-		if (empty($plural_query)) {
+		if (!$name) {
 			return self::DEFAULT_POST_TYPE_SINGLE;
 		}
 
-		$id = substr(reset($plural_query)->option_name, -1);
-		$local_post_type = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name = 'auto_copy_posts_custom_post_type_local_single_name_{$id}' LIMIT 1",
+		$local = self::relatedOptionValue(
+			$name,
+			'auto_copy_posts_custom_post_type_local_single_name_',
 		);
 
-		if (empty($local_post_type)) {
-			return self::DEFAULT_POST_TYPE_SINGLE;
-		}
-
-		return reset($local_post_type)->option_value;
+		return $local === false ? self::DEFAULT_POST_TYPE_SINGLE : $local;
 	}
 
 	/**
 	 * Returns the a local plural post type from a external plural post type
 	 */
 	public static function pluralToLocalPLuralPostType(string $plural): string {
-		global $wpdb;
-		$plural_query = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name LIKE 'auto_copy_posts_custom_post_type_plural_name_%' AND option_value ='{$plural}' LIMIT 1",
+		$name = self::findOptionNameByValue(
+			'auto_copy_posts_custom_post_type_plural_name_',
+			$plural,
 		);
 
-		if (empty($plural_query)) {
+		if (!$name) {
 			return self::DEFAULT_POST_TYPE_SINGLE;
 		}
 
-		$id = substr(reset($plural_query)->option_name, -1);
-		$local_post_type = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name = 'auto_copy_posts_custom_post_type_local_plural_name_{$id}' LIMIT 1",
+		$local = self::relatedOptionValue(
+			$name,
+			'auto_copy_posts_custom_post_type_local_plural_name_',
 		);
 
-		if (empty($local_post_type)) {
-			return self::DEFAULT_POST_TYPE_SINGLE;
+		return $local === false ? self::DEFAULT_POST_TYPE_SINGLE : $local;
+	}
+
+	/**
+	 * Returns the remote plural post type for a local single post type
+	 * The reverse of pluralToLocalSinglePostType
+	 */
+	public static function localSingleToPluralPostType(
+		string $local_single
+	): string {
+		$name = self::findOptionNameByValue(
+			'auto_copy_posts_custom_post_type_local_single_name_',
+			$local_single,
+		);
+
+		if (!$name) {
+			return self::DEFAULT_POST_TYPE_PLURAL;
 		}
 
-		return reset($local_post_type)->option_value;
+		$plural = self::relatedOptionValue(
+			$name,
+			'auto_copy_posts_custom_post_type_plural_name_',
+		);
+
+		return empty($plural) ? self::DEFAULT_POST_TYPE_PLURAL : $plural;
 	}
 
 	/**
@@ -1157,25 +1625,19 @@ WHERE meta.`meta_key` = %s
 			return false;
 		}
 
-		global $wpdb;
-		$plural_query = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name LIKE 'auto_copy_posts_custom_post_type_single_name_1%' AND option_value ='{$external_post_type_single}' LIMIT 1",
+		$name = self::findOptionNameByValue(
+			'auto_copy_posts_custom_post_type_single_name_',
+			$external_post_type_single,
 		);
 
-		if (empty($plural_query)) {
+		if (!$name) {
 			return false;
 		}
 
-		$id = substr(reset($plural_query)->option_name, -1);
-		$local_post_type = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name = 'auto_copy_posts_custom_post_type_content_field_{$id}' LIMIT 1",
+		return self::relatedOptionValue(
+			$name,
+			'auto_copy_posts_custom_post_type_content_field_',
 		);
-
-		if (empty($local_post_type)) {
-			return false;
-		}
-
-		return reset($local_post_type)->option_value;
 	}
 
 	/**
@@ -1184,25 +1646,19 @@ WHERE meta.`meta_key` = %s
 	public static function findFeaturedImageFieldByPostType(
 		string $external_post_type_single
 	): string|bool {
-		global $wpdb;
-		$plural_query = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name LIKE 'auto_copy_posts_custom_post_type_single_name_%' AND option_value ='{$external_post_type_single}' LIMIT 1",
+		$name = self::findOptionNameByValue(
+			'auto_copy_posts_custom_post_type_single_name_',
+			$external_post_type_single,
 		);
 
-		if (empty($plural_query)) {
+		if (!$name) {
 			return false;
 		}
 
-		$id = substr(reset($plural_query)->option_name, -1);
-		$local_post_type = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name = 'auto_copy_posts_custom_post_type_featured_image_field_{$id}' LIMIT 1",
+		return self::relatedOptionValue(
+			$name,
+			'auto_copy_posts_custom_post_type_featured_image_field_',
 		);
-
-		if (empty($local_post_type)) {
-			return false;
-		}
-
-		return reset($local_post_type)->option_value;
 	}
 
 	/**
@@ -1211,25 +1667,19 @@ WHERE meta.`meta_key` = %s
 	public static function findCategoryFieldByPostType(
 		string $external_post_type_single
 	): string|bool {
-		global $wpdb;
-		$plural_query = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name LIKE 'auto_copy_posts_custom_post_type_single_name_%' AND option_value ='{$external_post_type_single}' LIMIT 1",
+		$name = self::findOptionNameByValue(
+			'auto_copy_posts_custom_post_type_single_name_',
+			$external_post_type_single,
 		);
 
-		if (empty($plural_query)) {
+		if (!$name) {
 			return false;
 		}
 
-		$id = substr(reset($plural_query)->option_name, -1);
-		$local_post_type = $wpdb->get_results(
-			"SELECT * FROM {$wpdb->prefix}options WHERE option_name = 'auto_copy_posts_custom_post_type_category_{$id}' LIMIT 1",
+		return self::relatedOptionValue(
+			$name,
+			'auto_copy_posts_custom_post_type_category_',
 		);
-
-		if (empty($local_post_type)) {
-			return false;
-		}
-
-		return reset($local_post_type)->option_value;
 	}
 
 	/**
@@ -1251,7 +1701,7 @@ WHERE meta.`meta_key` = %s
 		}
 
 		if (
-			!isset($_POST['option_page']) &&
+			!isset($_POST['option_page']) ||
 			$_POST['option_page'] !== 'auto_copy_posts_wordpress'
 		) {
 			return false;
