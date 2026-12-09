@@ -1077,6 +1077,22 @@ WHERE meta.`meta_key` = %s
 	}
 
 	/**
+	 * The scheme and host of a url, no path or trailing slash
+	 */
+	public static function siteOrigin(string $url): string {
+		$parts = parse_url($url);
+
+		if (empty($parts['host'])) {
+			return '';
+		}
+
+		$scheme = !empty($parts['scheme']) ? $parts['scheme'] : 'https';
+		$port = !empty($parts['port']) ? ':' . $parts['port'] : '';
+
+		return $scheme . '://' . $parts['host'] . $port;
+	}
+
+	/**
 	 * Append site url to post id
 	 */
 	public static function mutatePostId(int $id): string {

@@ -298,7 +298,10 @@ class Events {
 					$attachment,
 					$post['id'],
 				);
-			} elseif ($attachment) {
+			} elseif (is_array($attachment) && !empty($attachment['url'])) {
+				// ACF image fields can return the full image array
+				$featured_image_url = $attachment['url'];
+			} elseif (is_string($attachment) && $attachment !== '') {
 				$featured_image_url = $attachment;
 			} else {
 				AutoCopy::logError(
@@ -370,6 +373,13 @@ class Events {
 				}
 			}
 		}
+
+		// Terms that could not be created come back as 0
+		$category_ids = array_values(array_filter($category_ids));
+		$tag_ids = array_values(array_filter($tag_ids));
+		$taxonomy_ids = array_filter(
+			array_map('array_filter', $taxonomy_ids),
+		);
 
 		// Add to local category is specified
 		$local_category = AutoCopy::findCategoryFieldByPostType($post['type']);
@@ -476,16 +486,20 @@ class Events {
 		// Update or create
 		if ($local_post) {
 			$data['ID'] = $local_post;
-			$post_id = wp_update_post($data);
+			$post_id = wp_update_post($data, true);
 		} else {
-			$post_id = wp_insert_post($data);
+			$post_id = wp_insert_post($data, true);
+		}
 
-			// Error check
-			if (is_wp_error($post_id)) {
-				AutoCopy::logError(
-					'Error creating post, ' . $post_id->get_error_message(),
-				);
-			}
+		// Both return a WP_Error (or 0) on failure, nothing below works without a post
+		if (is_wp_error($post_id) || empty($post_id)) {
+			AutoCopy::logError(
+				'Error saving post ' .
+					$title .
+					', ' .
+					(is_wp_error($post_id) ? $post_id->get_error_message() : 'no post id'),
+			);
+			return;
 		}
 
 		if (!empty($featured_image_url)) {
@@ -511,6 +525,7 @@ class Events {
 			return;
 		}
 
+		$site_origin = AutoCopy::siteOrigin((string) $site_url);
 		$site_url = self::normalizeHost((string) parse_url($site_url, PHP_URL_HOST));
 
 		if (empty($site_url)) {
@@ -519,15 +534,20 @@ class Events {
 		}
 
 		if ($download_images) {
-			// Find images
-			try {
-				libxml_use_internal_errors(true);
-				$doc = new \DOMDocument();
-				$doc->loadHTML($content);
-				$images = $doc->getElementsByTagName('img');
-				libxml_use_internal_errors(false);
-			} catch (\Exception $e) {
-				AutoCopy::logError($e->getMessage());
+			// Find images, empty content makes loadHTML throw a ValueError
+			$images = [];
+			if (trim((string) $content) !== '') {
+				$previous_libxml = libxml_use_internal_errors(true);
+
+				try {
+					$doc = new \DOMDocument();
+					$doc->loadHTML($content);
+					$images = $doc->getElementsByTagName('img');
+				} catch (\Throwable $e) {
+					AutoCopy::logError($e->getMessage());
+				}
+
+				libxml_use_internal_errors($previous_libxml);
 			}
 
 			// Loop thru images and only grab the ones that are local
@@ -554,15 +574,18 @@ class Events {
 			if (!empty($old_images)) {
 				foreach ($old_images as $key => $image) {
 					try {
+						// Relative urls need the source site in front to be downloaded
+						$absolute_image = self::absoluteImageUrl($image, $site_origin);
+
 						// Check if image exists already, upload if not
 						$image_url = self::duplicateCheck(
 							$post_id,
-							$image,
+							$absolute_image,
 							'src',
 						);
 
 						$new_images[$key] = $image_url;
-					} catch (\Exception $e) {
+					} catch (\Throwable $e) {
 						AutoCopy::logError($e->getMessage());
 					}
 				}
@@ -575,15 +598,31 @@ class Events {
 				}
 			}
 
-			// Update the post
-			$data['post_content'] = $content;
+			// Update only the content, $data has no ID when the post was just created
+			$updated = wp_update_post(
+				['ID' => $post_id, 'post_content' => $content],
+				true,
+			);
 
-			try {
-				wp_update_post($data);
-			} catch (\Exception $e) {
-				AutoCopy::logError($e->getMessage());
+			if (is_wp_error($updated)) {
+				AutoCopy::logError($updated->get_error_message());
 			}
 		}
+	}
+
+	/**
+	 * Turn a relative or protocol relative image url into an absolute one
+	 */
+	public static function absoluteImageUrl(string $source, string $origin): string {
+		if (str_starts_with($source, '//')) {
+			return (parse_url($origin, PHP_URL_SCHEME) ?: 'https') . ':' . $source;
+		}
+
+		if (!empty(parse_url($source, PHP_URL_HOST)) || empty($origin)) {
+			return $source;
+		}
+
+		return $origin . '/' . ltrim($source, '/');
 	}
 
 	/**
@@ -672,11 +711,30 @@ class Events {
 			return (int) $existing_term['term_taxonomy_id'];
 		}
 
-		$term = wp_insert_term($name, $term, [
+		$inserted = wp_insert_term($name, $term, [
 			'slug' => $slug,
 		]);
 
-		return (int) $term['term_taxonomy_id'];
+		if (is_wp_error($inserted)) {
+			// A term with the same slug can already exist under a different name
+			$existing_id = $inserted->get_error_data('term_exists');
+
+			if (!empty($existing_id) && is_numeric($existing_id)) {
+				$existing = get_term((int) $existing_id, $term);
+
+				if ($existing && !is_wp_error($existing)) {
+					return (int) $existing->term_taxonomy_id;
+				}
+			}
+
+			AutoCopy::logError(
+				'Could not create term ' . $name . ', ' . $inserted->get_error_message(),
+			);
+
+			return 0;
+		}
+
+		return (int) $inserted['term_taxonomy_id'];
 	}
 
 	/**
@@ -696,7 +754,7 @@ class Events {
 			);
 
 			set_post_thumbnail($post_id, $featured_image_asset);
-		} catch (\Exception $e) {
+		} catch (\Throwable $e) {
 			AutoCopy::logError($e->getMessage());
 		}
 	}
@@ -730,7 +788,7 @@ class Events {
 		$post_id,
 		$image_url,
 		$return
-	): string {
+	): int|string {
 		global $wpdb;
 
 		$return_type = $return == 'id' ? 'id' : 'src';
@@ -779,6 +837,18 @@ class Events {
 				'',
 				$return_type,
 			);
+		}
+
+		// media_sideload_image returns a WP_Error instead of throwing, and
+		// wp_get_attachment_url returns false for a missing file
+		if (is_wp_error($image)) {
+			throw new \Exception(
+				'Could not download image ' . $image_url . ', ' . $image->get_error_message(),
+			);
+		}
+
+		if (empty($image)) {
+			throw new \Exception('No image found for ' . $image_url);
 		}
 
 		return $image;
