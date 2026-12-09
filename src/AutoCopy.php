@@ -26,6 +26,8 @@ class AutoCopy {
 
 	const FIELDS_PER_GROUP = 6;
 
+	const LOG_MAX_BYTES = 1048576;
+
 	/**
 	 * Class instance
 	 */
@@ -639,9 +641,9 @@ WHERE meta.`meta_key` = %s
 
 		$errors = '';
 
-		$error_log = plugin_dir_path(__FILE__) . 'error.log';
+		$error_log = self::logFilePath();
 
-		if (file_exists($error_log)) {
+		if ($error_log && file_exists($error_log)) {
 			// Log lines contain remote data (titles, exception text), so escape
 			// before adding the <br /> tags the template prints unescaped
 			$errors = nl2br(esc_html((string) file_get_contents($error_log)));
@@ -1018,11 +1020,54 @@ WHERE meta.`meta_key` = %s
 			return;
 		}
 
-		$log_file = plugin_dir_path(__FILE__) . 'error.log';
+		$log_file = self::logFilePath();
+
+		if (!$log_file) {
+			return;
+		}
+
+		// Start over rather than growing forever
+		if (
+			file_exists($log_file) &&
+			filesize($log_file) > self::LOG_MAX_BYTES
+		) {
+			wp_delete_file($log_file);
+		}
 
 		$error_message = $error_message . PHP_EOL;
 
 		error_log($error_message, 3, $log_file);
+	}
+
+	/**
+	 * Path to the error log, kept in uploads so it survives plugin updates
+	 * The directory is protected and the file name is not guessable
+	 * Returns an empty string if the directory cannot be created
+	 */
+	public static function logFilePath(): string {
+		$uploads = wp_upload_dir(null, false);
+
+		if (!empty($uploads['error']) || empty($uploads['basedir'])) {
+			return '';
+		}
+
+		$dir = trailingslashit($uploads['basedir']) . 'auto-copy-posts-logs';
+
+		if (!is_dir($dir)) {
+			if (!wp_mkdir_p($dir)) {
+				return '';
+			}
+
+			file_put_contents(
+				$dir . '/.htaccess',
+				"<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder allow,deny\nDeny from all\n</IfModule>\n",
+			);
+			file_put_contents($dir . '/index.php', "<?php\n// Silence is golden.\n");
+		}
+
+		$name = 'error-' . substr(wp_hash('auto_copy_posts_log'), 0, 16) . '.log';
+
+		return $dir . '/' . $name;
 	}
 
 	/**
