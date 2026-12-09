@@ -316,7 +316,12 @@ class Events {
 		$acf_fields = !empty($post['acf']) ? $post['acf'] : [];
 		$meta = self::sanitizeMeta(array_merge($meta, $acf_fields));
 
-		$mutated_id = AutoCopy::mutatePostId($post['id']);
+		$mutated_id = AutoCopy::mutatePostId((int) $post['id']);
+
+		if (empty($mutated_id)) {
+			AutoCopy::logError('No site url set when creating post');
+			return;
+		}
 
 		// Plugin custom meta
 		$meta['auto_copy_posts_original_id'] = $mutated_id;
@@ -366,6 +371,19 @@ class Events {
 		$local_post = !empty($existing_posts[$mutated_id])
 			? $existing_posts[$mutated_id]
 			: false;
+
+		// Posts copied by older versions have the old style id, adopt them
+		// (the new id is saved with the update) if they came from this site
+		if (!$local_post) {
+			$legacy_id = AutoCopy::legacyPostId((int) $post['id']);
+			$legacy_post = !empty($existing_posts[$legacy_id])
+				? (int) $existing_posts[$legacy_id]
+				: 0;
+
+			if ($legacy_post && self::postCameFromSite($legacy_post)) {
+				$local_post = $legacy_post;
+			}
+		}
 
 		// If the post already exists and this an update, keep local term additions
 		if ($local_post) {
@@ -544,6 +562,17 @@ class Events {
 		$length = (int) apply_filters('excerpt_length', 55);
 
 		return wp_trim_words($text, $length, '…');
+	}
+
+	/**
+	 * Was a copied post's original url on the site currently being copied from?
+	 */
+	public static function postCameFromSite(int $post_id): bool {
+		$original_url = get_post_meta($post_id, 'auto_copy_posts_original_url', true);
+
+		return is_string($original_url) &&
+			$original_url !== '' &&
+			self::isSourceImage($original_url, AutoCopy::siteHost());
 	}
 
 	/**

@@ -1097,21 +1097,42 @@ WHERE meta.`meta_key` = %s
 	}
 
 	/**
-	 * Append site url to post id
+	 * The host of the site being copied from, lowercase and without www.
+	 * Empty if the site url is not set or has no host
+	 */
+	public static function siteHost(): string {
+		$host = parse_url(self::getSiteUrl(), PHP_URL_HOST);
+
+		return empty($host) ? '' : Events::normalizeHost($host);
+	}
+
+	/**
+	 * Append the full site host to the post id, so sites that only differ in
+	 * a subdomain or in the domain ending can not share an id
+	 * Empty if there is no site host
 	 */
 	public static function mutatePostId(int $id): string {
-		//site url with id append
-		$site_url = self::getSiteUrl();
+		$host = self::siteHost();
 
-		$url_array = parse_url($site_url);
-		$host = $url_array['host'];
+		return $host === '' ? '' : $host . '_' . $id;
+	}
+
+	/**
+	 * The id format used before the full host was included, it only kept the second to last host label
+	 * (example.co.uk became co). Only used to find posts copied by older versions
+	 */
+	public static function legacyPostId(int $id): string {
+		$host = self::siteHost();
+
+		if ($host === '') {
+			return '';
+		}
+
 		$host_url_parts = explode('.', $host);
 
 		array_pop($host_url_parts);
 
-		$host_top_level = end($host_url_parts);
-
-		return $host_top_level . '_' . $id;
+		return (string) end($host_url_parts) . '_' . $id;
 	}
 
 	/**
