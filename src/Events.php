@@ -731,6 +731,11 @@ class Events {
 				array_shift($existing_assets);
 
 				foreach ($existing_assets as $existing_asset) {
+					// Never delete a copy something is still using
+					if (self::isAttachmentInUse((int) $existing_asset->post_id)) {
+						continue;
+					}
+
 					wp_delete_attachment($existing_asset->post_id, true);
 				}
 			}
@@ -749,6 +754,53 @@ class Events {
 		}
 
 		return $image;
+	}
+
+	/**
+	 * Is the attachment a featured image, or referenced in any post content?
+	 * Deleting one that is would leave a broken image behind
+	 */
+	public static function isAttachmentInUse(int $attachment_id): bool {
+		global $wpdb;
+
+		$featured = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_thumbnail_id' AND meta_value = %s LIMIT 1",
+				(string) $attachment_id,
+			),
+		);
+
+		if (!empty($featured)) {
+			return true;
+		}
+
+		// Classic editor class, block editor attributes and the file url itself
+		$patterns = [
+			'%wp-image-' . $attachment_id . '"%',
+			'%wp-image-' . $attachment_id . ' %',
+			'%"id":' . $attachment_id . ',%',
+			'%"id":' . $attachment_id . '}%',
+		];
+
+		$url = wp_get_attachment_url($attachment_id);
+		if (!empty($url)) {
+			$patterns[] = '%' . $wpdb->esc_like($url) . '%';
+		}
+
+		foreach ($patterns as $pattern) {
+			$used = $wpdb->get_var(
+				$wpdb->prepare(
+					"SELECT ID FROM {$wpdb->posts} WHERE post_type NOT IN ('revision', 'attachment') AND post_status NOT IN ('trash', 'auto-draft') AND post_content LIKE %s LIMIT 1",
+					$pattern,
+				),
+			);
+
+			if (!empty($used)) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
