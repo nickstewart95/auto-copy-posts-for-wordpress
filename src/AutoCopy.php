@@ -574,26 +574,30 @@ class AutoCopy {
 		}
 
 		foreach ($registered_taxonomies as $taxonomy) {
-			$pretty_name = str_replace('-', ' ', $taxonomy['name']);
-			$pretty_name = ucwords($pretty_name);
-
-			$args = [
-				'hierarchical' => true,
-				'show_ui' => true,
-				'show_admin_column' => true,
-				'has_archive' => true,
-				'labels' => [
-					'name' => $pretty_name,
-					'singular_name' => $pretty_name,
-				],
-			];
-
 			register_taxonomy(
 				$taxonomy['name'],
 				[$taxonomy['post_type_single']],
-				$args,
+				self::taxonomyArgs($taxonomy['name']),
 			);
 		}
+	}
+
+	/**
+	 * Arguments for a taxonomy created by the plugin
+	 */
+	public static function taxonomyArgs(string $name): array {
+		$pretty_name = ucwords(str_replace(['-', '_'], ' ', $name));
+
+		return [
+			'hierarchical' => true,
+			'show_ui' => true,
+			'show_admin_column' => true,
+			'has_archive' => true,
+			'labels' => [
+				'name' => $pretty_name,
+				'singular_name' => $pretty_name,
+			],
+		];
 	}
 
 	/**

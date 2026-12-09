@@ -325,68 +325,21 @@ class Events {
 		$meta['auto_copy_posts_original_url'] = $post['link'];
 		$meta['auto_copy_posts_last_synced_date_gtm'] = Carbon::now('UTC');
 
-		// Setup the terms
-		$category_ids = [];
-		$tag_ids = [];
-		$taxonomy_ids = [];
-		if (!empty($post['_embedded']['wp:term'])) {
-			$terms_parent = $post['_embedded']['wp:term'];
-
-			if (!empty($terms_parent)) {
-				foreach ($terms_parent as $terms) {
-					foreach ($terms as $term) {
-						if (empty($term['name'])) {
-							continue;
-						}
-
-						if ($term['taxonomy'] == 'category') {
-							$category_ids[] = self::createOrFindTerm(
-								'category',
-								$term['name'],
-								$term['slug'],
-							);
-						} elseif ($term['taxonomy'] == 'post_tag') {
-							$tag_ids[] = self::createOrFindTerm(
-								'post_tag',
-								$term['name'],
-								$term['slug'],
-							);
-						} else {
-							// Create or find taxonomy
-							$taxonomy = self::createOrFindTaxonomy(
-								$term['taxonomy'],
-								$local_post_type_single,
-								$local_post_type_plural,
-							);
-
-							// Insert taxonomy terms
-							$term_taxonomy_id = self::createOrFindTerm(
-								$taxonomy,
-								$term['name'],
-								$term['slug'],
-							);
-
-							$taxonomy_ids[$taxonomy] = [$term_taxonomy_id];
-						}
-					}
-				}
-			}
-		}
-
-		// Terms that could not be created come back as 0
-		$category_ids = array_values(array_filter($category_ids));
-		$tag_ids = array_values(array_filter($tag_ids));
-		$taxonomy_ids = array_filter(
-			array_map('array_filter', $taxonomy_ids),
+		// Setup the terms, keyed by taxonomy
+		$term_ids = Terms::collect(
+			$post,
+			$local_post_type_single,
+			$local_post_type_plural,
 		);
 
 		// Add to local category is specified
 		$local_category = AutoCopy::findCategoryFieldByPostType($post['type']);
 		if (!empty($local_category)) {
-			$category_ids[] = self::createOrFindTerm(
-				'category',
-				$local_category,
-			);
+			$local_category_id = self::createOrFindTerm('category', $local_category);
+
+			if ($local_category_id) {
+				$term_ids['category'][] = $local_category_id;
+			}
 		}
 
 		// Grab where the content field lives, either as content or in ACF
@@ -414,53 +367,12 @@ class Events {
 			? $existing_posts[$mutated_id]
 			: false;
 
-		// If the post already exists and this an update, get any local additions to cat/tag/tax
-		// Not a fan of this since it should be a clean copy/update, but was a requested use case
+		// If the post already exists and this an update, keep local term additions
 		if ($local_post) {
-			// Categories
-			$local_categories = get_the_category($local_post);
-			if (!empty($local_categories)) {
-				$local_category_ids = array_map(function ($category) {
-					return $category->term_id;
-				}, $local_categories);
-
-				$category_ids = array_unique(
-					array_merge($category_ids, $local_category_ids),
-				);
-			}
-
-			// Tags
-			$local_terms = get_the_terms($local_post, 'post_tag');
-			if (!empty($local_terms)) {
-				$local_terms_ids = array_map(function ($term) {
-					return $term->term_id;
-				}, $local_terms);
-
-				$tag_ids = array_unique(
-					array_merge($tag_ids, $local_terms_ids),
-				);
-			}
-
-			// Terms
-			$local_taxonomies = get_object_taxonomies($local_post_type_single);
-			$local_taxonomy_term_ids = [];
-			foreach ($local_taxonomies as $taxonomy) {
-				if ($taxonomy == 'post_tag') {
-					continue;
-				}
-
-				$terms = get_the_terms($local_post, $taxonomy);
-
-				if (is_array($terms) && count($terms) > 0) {
-					$local_taxonomy_term_ids = array_map(function ($term) {
-						return $term->term_id;
-					}, $terms);
-				}
-			}
-
-			$local_taxonomy_term_ids = array_filter($local_taxonomy_term_ids);
-			$taxonomy_ids = array_unique(
-				array_merge($taxonomy_ids, $local_taxonomy_term_ids),
+			$term_ids = Terms::mergeLocal(
+				$term_ids,
+				(int) $local_post,
+				$local_post_type_single,
 			);
 		}
 
@@ -475,9 +387,6 @@ class Events {
 			'post_status' => self::sanitizeStatus($post['status'] ?? null),
 			'post_author' => $author,
 			'post_type' => $local_post_type_single,
-			'post_category' => $category_ids,
-			'tags_input' => $tag_ids,
-			'tax_input' => $taxonomy_ids,
 		];
 
 		delete_transient($transient);
@@ -500,6 +409,8 @@ class Events {
 			);
 			return;
 		}
+
+		Terms::apply($post_id, $local_post_type_single, $term_ids);
 
 		if (!empty($featured_image_url)) {
 			self::setFeaturedImage(
@@ -667,7 +578,18 @@ class Events {
 			return $name;
 		}
 
-		// Create taxonomy
+		// Create taxonomy, names are lowercase keys of 32 characters at most
+		$name = sanitize_key($name);
+
+		if ($name === '' || strlen($name) > 32) {
+			AutoCopy::logError('Invalid taxonomy name ' . $name);
+			return '';
+		}
+
+		if (taxonomy_exists($name)) {
+			return $name;
+		}
+
 		$args = [
 			'name' => $name,
 			'post_type_single' => $post_type_single,
@@ -675,9 +597,9 @@ class Events {
 		];
 
 		register_taxonomy(
-			$args['name'],
-			$args['post_type_plural'],
-			$args['args'],
+			$name,
+			[$post_type_single],
+			AutoCopy::taxonomyArgs($name),
 		);
 
 		// Store in the database so it stays registered
@@ -697,7 +619,7 @@ class Events {
 	}
 
 	/**
-	 * Create or find a term
+	 * Create or find a term, returns its term_id (0 if it could not be created)
 	 */
 	public static function createOrFindTerm(
 		string $term,
@@ -707,7 +629,7 @@ class Events {
 		$existing_term = term_exists($name, $term);
 
 		if ($existing_term) {
-			return (int) $existing_term['term_taxonomy_id'];
+			return (int) $existing_term['term_id'];
 		}
 
 		$inserted = wp_insert_term($name, $term, [
@@ -722,7 +644,7 @@ class Events {
 				$existing = get_term((int) $existing_id, $term);
 
 				if ($existing && !is_wp_error($existing)) {
-					return (int) $existing->term_taxonomy_id;
+					return (int) $existing->term_id;
 				}
 			}
 
@@ -733,7 +655,7 @@ class Events {
 			return 0;
 		}
 
-		return (int) $inserted['term_taxonomy_id'];
+		return (int) $inserted['term_id'];
 	}
 
 	/**
