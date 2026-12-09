@@ -82,7 +82,7 @@ class AutoCopy {
 			'auto_copy_posts_fetch_posts',
 			[Events::class, 'fetchPosts'],
 			10,
-			2,
+			3,
 		);
 		add_action(
 			'auto_copy_posts_create_post',
@@ -838,7 +838,8 @@ WHERE meta.`meta_key` = %s
 				die();
 			}
 
-			do_action('auto_copy_posts_sync');
+			// Someone clicked the button, so copy everything even if unchanged
+			Events::schedulePosts(true);
 
 			$url = admin_url(
 				'options-general.php?page=auto-copy-posts-wordpress&notice=dispatch',

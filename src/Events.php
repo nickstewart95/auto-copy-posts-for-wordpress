@@ -62,7 +62,11 @@ class Events {
 	/**
 	 * Fetch each set of posts and schedule each one
 	 */
-	public static function fetchPosts(int $page, string $post_type): void {
+	public static function fetchPosts(
+		int $page,
+		string $post_type,
+		bool $force = false
+	): void {
 		$response = Posts::requestPosts($page, $post_type);
 
 		if (!$response) {
@@ -72,13 +76,14 @@ class Events {
 
 		$posts = $response['posts'];
 
-		self::schedulePostLoop($posts, $post_type);
+		self::schedulePostLoop($posts, $post_type, $force);
 	}
 
 	/**
 	 * Schedule the posts per page to prevent timeouts
+	 * $force copies posts again even if they have not changed on the source
 	 */
-	public static function schedulePosts(): void {
+	public static function schedulePosts(bool $force = false): void {
 		$post_types = AutoCopy::possibleExternalPostTypes();
 
 		if (empty($post_types)) {
@@ -95,7 +100,7 @@ class Events {
 			$page_count = $response['page_count'];
 			$posts = $response['posts'];
 
-			self::schedulePostLoop($posts, $type);
+			self::schedulePostLoop($posts, $type, $force);
 
 			// Schedule the additional requests
 			for ($i = 2; $i < $page_count + 1; $i++) {
@@ -105,6 +110,7 @@ class Events {
 					[
 						'page' => $i,
 						'post_type' => $type,
+						'force' => $force,
 					],
 					'auto_copy_posts_fetch',
 				);
@@ -184,7 +190,8 @@ class Events {
 	 */
 	public static function schedulePostLoop(
 		array|null $posts,
-		?string $post_type = null
+		?string $post_type = null,
+		bool $force = false
 	): void {
 		if (empty($posts)) {
 			AutoCopy::logError('There were no posts for ' . $post_type);
@@ -198,6 +205,7 @@ class Events {
 
 		foreach ($posts as $post) {
 			$post['post_type_plural'] = $post_type;
+			$post['force_sync'] = $force;
 
 			// Post data is too large to pass to action, so we will store it temporarliy to pass and then delete
 			$transient = AutoCopy::postTransient($post, true);
@@ -323,6 +331,37 @@ class Events {
 			return;
 		}
 
+		// Check to see if post has been created
+		// Only look up this post's ids, not every copied post
+		$legacy_id = AutoCopy::legacyPostId((int) $post['id']);
+		$existing_posts = self::findExistingPosts([$mutated_id, $legacy_id]);
+		$local_post = !empty($existing_posts[$mutated_id])
+			? $existing_posts[$mutated_id]
+			: false;
+
+		// Nothing changed on the source since the last copy, so skip all the work.
+		// Posts matched by the old style id are not skipped, they need the new id saved
+		if (
+			$local_post &&
+			empty($post['force_sync']) &&
+			self::isUnchanged((int) $local_post, (string) ($post['modified_gmt'] ?? ''))
+		) {
+			delete_transient($transient);
+			return;
+		}
+
+		// Posts copied by older versions have the old style id, adopt them
+		// (the new id is saved with the update) if they came from this site
+		if (!$local_post) {
+			$legacy_post = !empty($existing_posts[$legacy_id])
+				? (int) $existing_posts[$legacy_id]
+				: 0;
+
+			if ($legacy_post && self::postCameFromSite($legacy_post)) {
+				$local_post = $legacy_post;
+			}
+		}
+
 		// Plugin custom meta
 		$meta['auto_copy_posts_original_id'] = $mutated_id;
 		$meta['auto_copy_posts_original_modification_date'] =
@@ -365,26 +404,6 @@ class Events {
 		$excerpt = !empty($post['excerpt']['rendered'])
 			? $post['excerpt']['rendered']
 			: self::trimExcerpt((string) $content);
-
-		// Check to see if post has been created
-		// Only look up this post's ids, not every copied post
-		$legacy_id = AutoCopy::legacyPostId((int) $post['id']);
-		$existing_posts = self::findExistingPosts([$mutated_id, $legacy_id]);
-		$local_post = !empty($existing_posts[$mutated_id])
-			? $existing_posts[$mutated_id]
-			: false;
-
-		// Posts copied by older versions have the old style id, adopt them
-		// (the new id is saved with the update) if they came from this site
-		if (!$local_post) {
-			$legacy_post = !empty($existing_posts[$legacy_id])
-				? (int) $existing_posts[$legacy_id]
-				: 0;
-
-			if ($legacy_post && self::postCameFromSite($legacy_post)) {
-				$local_post = $legacy_post;
-			}
-		}
 
 		// If the post already exists and this an update, keep local term additions
 		if ($local_post) {
@@ -562,6 +581,26 @@ class Events {
 		$length = (int) apply_filters('excerpt_length', 55);
 
 		return wp_trim_words($text, $length, '…');
+	}
+
+	/**
+	 * Has the post not changed on the source since it was last copied?
+	 * Use the auto_copy_posts_skip_unchanged filter to always copy everything,
+	 * for example after changing settings that affect how posts are copied
+	 */
+	public static function isUnchanged(int $post_id, string $modified_gmt): bool {
+		if ($modified_gmt === '' || get_post_status($post_id) === 'trash') {
+			return false;
+		}
+
+		$stored = get_post_meta(
+			$post_id,
+			'auto_copy_posts_original_modification_date',
+			true,
+		);
+
+		return $stored === $modified_gmt &&
+			(bool) apply_filters('auto_copy_posts_skip_unchanged', true, $post_id);
 	}
 
 	/**
@@ -929,7 +968,8 @@ WHERE meta_key = %s {$id_filter}
 			return;
 		}
 
-		self::schedulePostLoop($posts, $post_type);
+		// Someone asked for this post, so copy it even if it has not changed
+		self::schedulePostLoop($posts, $post_type, true);
 	}
 
 	/**
